@@ -1,5 +1,6 @@
-using WinDesign.Client.ViewModels;
+﻿using WinDesign.Client.ViewModels;
 using System.Collections.ObjectModel;
+using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WinDesign.Client.Services;
@@ -15,9 +16,11 @@ public partial class EquipmentIndexViewModel : ViewModelBase
     private readonly SessionService _session;
     private readonly ProjectContext _context;
     private readonly IEquipmentDialogService _dialogs;
+    private readonly IExportFileDialogService _exportDialogs;
     private NumberingRuleDto? _numberingRule;
     private IReadOnlyDictionary<Guid, string> _unitCodeByPbsNodeId =
         new Dictionary<Guid, string>();
+    private readonly Dictionary<Guid, string> _areaCodeByPbsNodeId = new();
     private IReadOnlyList<string> _unitCodeOptions = Array.Empty<string>();
 
     public ObservableCollection<EquipmentDto> Equipments { get; } = new();
@@ -57,8 +60,8 @@ public partial class EquipmentIndexViewModel : ViewModelBase
 
     public bool IsMultipleSelection => CurrentSelection.Count > 1;
 
-    /// <summary>多选时只保留删除，其余工具栏/菜单项禁用。</summary>
-    public bool CanCreateNew => !IsMultipleSelection;
+    /// <summary>多选时只保留删除，其余工具栏/菜单项禁用；只读账号不能新建。</summary>
+    public bool CanCreateNew => !IsMultipleSelection && CanWrite;
 
     public bool CanRefresh => !IsMultipleSelection;
 
@@ -80,11 +83,16 @@ public partial class EquipmentIndexViewModel : ViewModelBase
 
     public ProjectContext Context => _context;
 
-    public EquipmentIndexViewModel(SessionService session, ProjectContext context, IEquipmentDialogService? dialogs = null)
+    public EquipmentIndexViewModel(
+        SessionService session,
+        ProjectContext context,
+        IEquipmentDialogService? dialogs = null,
+        IExportFileDialogService? exportDialogs = null)
     {
         _session = session;
         _context = context;
         _dialogs = dialogs ?? new EquipmentDialogService();
+        _exportDialogs = exportDialogs ?? new ExportFileDialogService();
         Title = "索引表";
         _context.ProjectChanged += OnProjectChanged;
         _ = RefreshAsync();
@@ -156,8 +164,160 @@ public partial class EquipmentIndexViewModel : ViewModelBase
         await LoadEquipmentsAsync(project.Id);
     });
 
+    /// <summary>
+    /// 把当前索引表的全部设备导出为 Excel。列与界面一致，不受表格列筛选影响。
+    /// 索引设计页内嵌的索引表使用同一命令，因此两个入口的导出结果相同。
+    /// </summary>
+    [RelayCommand]
+    private void ExportToExcel()
+    {
+        // 未保存的草稿行不属于索引数据，不导出。
+        var equipments = Equipments.Where(x => x.Id != Guid.Empty).ToList();
+        if (equipments.Count == 0)
+        {
+            ErrorMessage = "当前没有可导出的索引数据";
+            return;
+        }
+
+        var projectName = _context.CurrentProject?.Name;
+        var path = _exportDialogs.PickExcelSavePath(
+            ExcelExporter.SuggestFileName("索引表", projectName));
+        if (path is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var headers = new[] { "位号", "名称", "所属建筑物", "安装位置" };
+            var rows = equipments.Select(equipment => new object?[]
+            {
+                equipment.TagNo,
+                equipment.Name,
+                equipment.PbsNodeCode,
+                equipment.Location
+            }).ToList();
+
+            ExcelExporter.Export(path, "索引表", headers, rows);
+            ErrorMessage = null;
+            StatusMessage = $"已导出 {rows.Count} 行到 {Path.GetFileName(path)}";
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = "导出 Excel 失败：" + ex.Message;
+        }
+    }
+
     [RelayCommand]
     private Task NewEquipmentAsync() => OpenEditorAsync(null, false);
+
+    private Task _inlineSaveTask = Task.CompletedTask;
+    // 只存可编辑字段的值副本；不能存 EquipmentDto 引用，否则绑定改值时快照会一起变。
+    private readonly Dictionary<Guid, (string Name, Guid? PbsNodeId, string? Location)> _rowSnapshots = new();
+
+    /// <summary>
+    /// 行内编辑提交后保存单台设备（名称、所属建筑物、安装位置等）。
+    /// 多次行提交串行执行，避免并发 PUT 覆盖。
+    /// </summary>
+    public Task SaveRowAsync(EquipmentDto row)
+    {
+
+        if (row.Id == Guid.Empty)
+        {
+            return Task.CompletedTask;
+        }
+
+        var previous = _inlineSaveTask;
+        _inlineSaveTask = SaveRowAfterAsync(previous, row);
+        return _inlineSaveTask;
+    }
+
+    private async Task SaveRowAfterAsync(Task previous, EquipmentDto row)
+    {
+        await previous;
+        await UpdateRowCoreAsync(row);
+    }
+
+    private Task UpdateRowCoreAsync(EquipmentDto row) => RunAsync(async () =>
+    {
+        if (!CanWrite)
+        {
+            throw new ApiException("当前账号没有编辑索引表的权限");
+        }
+
+        var current = Equipments.FirstOrDefault(x => x.Id == row.Id) ?? row;
+        if (_rowSnapshots.TryGetValue(current.Id, out var snapshot) &&
+            IsSameEditableFields(snapshot, current))
+        {
+            return;
+        }
+
+
+        var request = new EquipmentUpsertRequest
+        {
+            PbsNodeId = current.PbsNodeId,
+            TagNo = current.TagNo,
+            LoopNo = current.LoopNo,
+            Name = current.Name ?? string.Empty,
+            TypeCode = current.TypeCode,
+            Discipline = current.Discipline,
+            Location = current.Location,
+            PipeEquipmentNo = current.PipeEquipmentNo,
+            Quantity = current.Quantity,
+            Purpose = current.Purpose,
+            PidDrawingNo = current.PidDrawingNo,
+            SpecNo = current.SpecNo,
+            SpecPageNo = current.SpecPageNo,
+            LoopDrawingNo = current.LoopDrawingNo,
+            InstallDrawingNo = current.InstallDrawingNo,
+            ElectricalDrawingNo = current.ElectricalDrawingNo,
+            HeatSupplyDrawingNo = current.HeatSupplyDrawingNo,
+            AirSupplyDrawingNo = current.AirSupplyDrawingNo,
+            LayingDrawingNo = current.LayingDrawingNo,
+            JunctionBoxDrawingNo = current.JunctionBoxDrawingNo,
+            Keyword = current.Keyword,
+            IoSetting = current.IoSetting,
+            IndexNo = current.IndexNo,
+            SortOrder = current.SortOrder,
+            Description = current.Description,
+            ProcessCondition = current.ProcessCondition,
+            Specification = current.Specification
+        };
+
+        EquipmentDto saved;
+        try
+        {
+            saved = await _session.Api.UpdateEquipmentAsync(current.Id, request);
+        }
+        catch (Exception ex)
+        {
+            throw;
+        }
+
+
+        // 不要替换 Equipments 里的行对象：DataGrid 正在使用这个对象，
+        // 编辑事务期间替换会让该行之后无法再进入编辑。只回填服务端字段。
+        SetProperty(current, nameof(EquipmentDto.TagNo), saved.TagNo);
+        SetProperty(current, nameof(EquipmentDto.Name), saved.Name);
+        SetProperty(current, nameof(EquipmentDto.Location), saved.Location);
+        SetProperty(current, nameof(EquipmentDto.PbsNodeId), saved.PbsNodeId);
+        SetProperty(current, nameof(EquipmentDto.PbsNodeCode), saved.PbsNodeCode);
+        SetProperty(current, nameof(EquipmentDto.PbsNodeName), saved.PbsNodeName);
+        _rowSnapshots[saved.Id] = (saved.Name, saved.PbsNodeId, saved.Location);
+        ErrorMessage = null;
+        StatusMessage = $"已保存 {saved.TagNo}";
+        EquipmentsChanged?.Invoke(this, EventArgs.Empty);
+    });
+
+    private static void SetProperty(object target, string propertyName, object? value) =>
+        target.GetType().GetProperty(propertyName)?.SetValue(target, value);
+
+    private static bool IsSameEditableFields(
+        (string Name, Guid? PbsNodeId, string? Location) snapshot,
+        EquipmentDto current) =>
+        string.Equals(snapshot.Name, current.Name, StringComparison.Ordinal) &&
+        snapshot.PbsNodeId == current.PbsNodeId &&
+        string.Equals(snapshot.Location, current.Location, StringComparison.Ordinal);
 
     [RelayCommand]
     private async Task EditEquipmentAsync()
@@ -193,26 +353,30 @@ public partial class EquipmentIndexViewModel : ViewModelBase
         }
 
         var message = targets.Count == 1
-            ? $"确定删除设备 {targets[0].TagNo} 吗？"
+            ? targets[0].Id == Guid.Empty
+                ? "确定删除这条未保存的新行吗？"
+                : $"确定删除设备 {targets[0].TagNo} 吗？"
             : $"确定删除选中的 {targets.Count} 台设备吗？";
         if (!_dialogs.Confirm(message))
         {
             return;
         }
 
-        foreach (var equipment in targets)
+        // 已保存设备调用服务端删除；草稿行只从界面移除，避免拿空 Id 请求接口。
+        foreach (var equipment in targets.Where(x => x.Id != Guid.Empty))
         {
             await _session.Api.DeleteEquipmentAsync(equipment.Id);
+            Equipments.Remove(equipment);
+        }
+        foreach (var draft in targets.Where(x => x.Id == Guid.Empty).ToList())
+        {
+            Equipments.Remove(draft);
         }
 
         StatusMessage = targets.Count == 1 ? "设备已删除" : $"已删除 {targets.Count} 台设备";
         SelectedEquipment = null;
         UpdateSelection(Array.Empty<EquipmentDto>());
-        var project = _context.CurrentProject;
-        if (project is not null)
-        {
-            await LoadEquipmentsAsync(project.Id);
-        }
+        EquipmentsChanged?.Invoke(this, EventArgs.Empty);
     });
 
     /// <summary>在索引表右键为当前位号创建空白规格书，详细内容到规格书模块补充。</summary>
@@ -227,6 +391,10 @@ public partial class EquipmentIndexViewModel : ViewModelBase
         if (!IsSingleSelection || SelectedEquipment is null)
         {
             throw new ApiException("请选择单台设备创建规格书");
+        }
+        if (SelectedEquipment.Id == Guid.Empty)
+        {
+            throw new ApiException("请先保存该行，再创建规格书");
         }
 
         var equipment = SelectedEquipment;
@@ -265,6 +433,9 @@ public partial class EquipmentIndexViewModel : ViewModelBase
 
         try
         {
+            // 行内编辑刚提交时可能还在 PUT，等它落库再读设备，避免弹窗拿到旧值。
+            await _inlineSaveTask;
+
             // 打开弹窗前刷新字典与编号规定：管理端刚改过的类型编码、各段长度要立即生效。
             await LoadNumberingRuleAsync(project.Id);
             await LoadEquipmentTypesAsync();
@@ -286,12 +457,6 @@ public partial class EquipmentIndexViewModel : ViewModelBase
             return;
         }
 
-        if (equipment is null && PbsEditorOptions.Count == 0)
-        {
-            ErrorMessage = "当前项目 PBS 范围内没有建筑物，请先在 PBS 中添加建筑物";
-            return;
-        }
-
         EquipmentDto? saved = null;
 
         // 新建设备不预选建筑物，必须由用户明确选择所属建筑物。
@@ -305,6 +470,14 @@ public partial class EquipmentIndexViewModel : ViewModelBase
             pbsOptions.Insert(0, new PbsNodeOption(currentPbsNodeId, $"（当前：{display}）"));
         }
 
+        Func<string, string, int, CancellationToken, Task<string?>> nextSequence =
+            async (prefix, suffix, length, token) =>
+            {
+                var result = await _session.Api.GetNextSequenceAsync(
+                    project.Id, prefix, suffix, length, token);
+                return result.Sequence;
+            };
+
         var context = new EquipmentEditorContext(
             equipment,
             isCopy,
@@ -314,7 +487,9 @@ public partial class EquipmentIndexViewModel : ViewModelBase
             NumberingRule: _numberingRule,
             UnitCodeByPbsNodeId: _unitCodeByPbsNodeId,
             UnitCodeOptions: _unitCodeOptions,
-            DefaultUnitCode: _session.UnitCode);
+            DefaultUnitCode: _session.UnitCode,
+            AreaCodeByPbsNodeId: _areaCodeByPbsNodeId,
+            NextSequenceAsync: nextSequence);
 
         // 保存放在弹窗的「确定」流程里：服务端拒绝（如位号重复）时错误显示在弹窗内，弹窗不关闭。
         var request = _dialogs.EditEquipment(context, async saveRequest =>
@@ -378,6 +553,9 @@ public partial class EquipmentIndexViewModel : ViewModelBase
 
     private async Task LoadEquipmentsAsync(Guid projectId)
     {
+        // 等行内编辑的 PUT 完成再刷新，避免刚改的值被旧数据覆盖。
+        await _inlineSaveTask;
+
         var result = await _session.Api.GetEquipmentsAsync(
             projectId,
             SearchText,
@@ -386,9 +564,11 @@ public partial class EquipmentIndexViewModel : ViewModelBase
 
         var currentId = SelectedEquipment?.Id;
         Equipments.Clear();
+        _rowSnapshots.Clear();
         foreach (var equipment in result.Items)
         {
             Equipments.Add(equipment);
+            _rowSnapshots[equipment.Id] = (equipment.Name, equipment.PbsNodeId, equipment.Location);
         }
         if (currentId is not null)
         {
@@ -401,6 +581,7 @@ public partial class EquipmentIndexViewModel : ViewModelBase
     private void BuildPbsOptions(IReadOnlyList<PbsNodeDto> nodes, Guid? projectRootId)
     {
         BuildUnitCodeMap(nodes);
+        BuildAreaCodeMap(nodes);
         PbsFilterOptions.Clear();
         PbsEditorOptions.Clear();
         PbsFilterOptions.Add(new PbsNodeOption(null, "全部 PBS"));
@@ -438,11 +619,12 @@ public partial class EquipmentIndexViewModel : ViewModelBase
                 var display = indent + node.Code + "  " + node.Name;
                 PbsFilterOptions.Add(new PbsNodeOption(node.Id, display));
 
-                // 设备属性页的「所属建筑物」只列出当前项目 PBS 范围内的建筑物。
+                // 设备属性页和索引表的「所属建筑物」只列出当前项目 PBS 范围内的建筑物，
+                // 设计端下拉统一只显示编码，不拼接名称。
                 if (string.Equals(node.NodeType, "Building", StringComparison.OrdinalIgnoreCase) &&
                     IsInProjectPbsScope(node, byId, projectRootId))
                 {
-                    PbsEditorOptions.Add(new PbsNodeOption(node.Id, display));
+                    PbsEditorOptions.Add(new PbsNodeOption(node.Id, node.Code));
                 }
 
                 Walk(node.Id, depth + 1);
@@ -500,6 +682,35 @@ public partial class EquipmentIndexViewModel : ViewModelBase
     }
 
     /// <summary>PBS 节点 → 最近上级装置编码，用于位号前缀自动带出。</summary>
+    /// <summary>节点 → 最近上级区域编码，供位号「区域」段使用。</summary>
+    private void BuildAreaCodeMap(IReadOnlyList<PbsNodeDto> nodes)
+    {
+        _areaCodeByPbsNodeId.Clear();
+        var byId = nodes.ToDictionary(x => x.Id);
+
+        foreach (var node in nodes)
+        {
+            var current = node;
+            var visited = new HashSet<Guid>();
+            while (visited.Add(current.Id))
+            {
+                if (string.Equals(current.NodeType, "Area", StringComparison.OrdinalIgnoreCase))
+                {
+                    _areaCodeByPbsNodeId[node.Id] = current.Code;
+                    break;
+                }
+
+                if (current.ParentId is not Guid parentId ||
+                    !byId.TryGetValue(parentId, out var parent))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+        }
+    }
+
     private void BuildUnitCodeMap(IReadOnlyList<PbsNodeDto> nodes)
     {
         var byId = nodes.ToDictionary(x => x.Id);

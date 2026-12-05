@@ -1,4 +1,4 @@
-using WinDesign.Domain.Common;
+﻿using WinDesign.Domain.Common;
 
 namespace WinDesign.Domain.Entities;
 
@@ -139,6 +139,18 @@ public class EquipmentSpec : EntityBase
     public string SpecName { get; set; } = string.Empty;
     public string ContentJson { get; set; } = "{}";
     public int Version { get; set; } = 1;
+
+    /// <summary>
+    /// 创建时套用的规格书模板。为空表示手工规格书；
+    /// 只做软引用，不建外键——模板删除后历史规格书仍保留编码快照。
+    /// </summary>
+    public Guid? TemplateId { get; set; }
+
+    /// <summary>创建时模板的编码快照，用于追溯与展示。</summary>
+    public string? TemplateCode { get; set; }
+
+    /// <summary>创建时模板的必填参数名快照（JSON 字符串数组），编辑时按此校验。</summary>
+    public string? RequiredKeysJson { get; set; }
 }
 
 /// <summary>
@@ -214,6 +226,24 @@ public class NumberingRule : EntityBase
     public string Suffix { get; set; } = string.Empty;
     /// <summary>后缀字段长度。</summary>
     public int SuffixLength { get; set; } = 1;
+
+    /// <summary>可配置的有序段；新读写以 Segments 为准，旧列仅用于迁移。</summary>
+    public ICollection<NumberingRuleSegment> Segments { get; set; } = new List<NumberingRuleSegment>();
+}
+
+/// <summary>编号规定的一段；Separator 是本段之后的分隔符，最后一段的分隔符忽略。</summary>
+public class NumberingRuleSegment : EntityBase
+{
+    public Guid RuleId { get; set; }
+    public NumberingRule Rule { get; set; } = null!;
+    public int SortOrder { get; set; }
+    /// <summary>段来源，见 Contracts.Numbering.NumberingFields。</summary>
+    public string Source { get; set; } = string.Empty;
+    public string Separator { get; set; } = string.Empty;
+    /// <summary>段长度；顺序号为位数，后缀/手动为最大长度。</summary>
+    public int Length { get; set; } = 1;
+    /// <summary>仅 FixedText 使用的固定文本。</summary>
+    public string? FixedText { get; set; }
 }
 
 public class MaterialItem : EntityBase

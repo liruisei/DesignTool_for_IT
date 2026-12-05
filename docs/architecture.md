@@ -100,7 +100,14 @@ audit_logs（独立流水）
 | PbsNode | PlantId、ParentId、Code、Name、NodeType | 工厂分解结构；根节点由 Plant 承载 |
 | Equipment | PlantId、PbsNodeId、TagNo、LoopNo、Name、TypeCode、Discipline、Quantity、用途、安装位置、管道设备号、图纸/文档号、IO/KeyWord/Index | 设备归工厂；PBS 路径由节点祖先计算；位号工厂内唯一；专业为 IT 时不使用回路号 |
 | ProjectEquipment | ProjectId、EquipmentId、AddedAt | 设备的项目范围，支持跨项目共享 |
-| EquipmentSpec | EquipmentId、SpecCode、ContentJson、Version | 规格书 |
+| EquipmentSpec | EquipmentId、SpecCode、ContentJson、Version、TemplateId、TemplateCode、RequiredKeysJson | 规格书；TemplateId/TemplateCode 为模板软引用，RequiredKeysJson 是创建时的必填参数名快照，编辑按快照校验 |
+| SpecParameter | Code、Name、ValueType、Unit、OptionsJson、OptionDictionaryId、DefaultValue、IsActive | 规格书全局参数库；单选参数的 OptionsJson 是字典值投影，字典为唯一编辑来源 |
+| OptionDictionary | Code、Name、IsSystem、IsActive、SortOrder | 通用选项字典；规格书参数 1:1 自动字典，材料单位/材质为系统字典 |
+| OptionDictionaryItem | DictionaryId、Value、SortOrder | 字典值；顺序即下拉顺序，同字典内值不区分大小写唯一 |
+| SpecTemplate | Code、Name、Discipline、EquipmentTypeCode、Version、IsActive | 规格书模板；专业/设备类型可空表示通用，设计端按「精确 → 仅专业 → 仅类型 → 通用」匹配 |
+| SpecTemplateParameter | TemplateId、ParameterId、IsRequired、AllowCustomValue、DefaultValueOverride、SortOrder | 模板参数编排；AllowCustomValue 控制字典值是否允许手输，同一模板内参数唯一 |
+| NumberingRule | ProjectId | 项目级设备位号编号规定 |
+| NumberingRuleSegment | RuleId、SortOrder、Source、Separator、Length、FixedText | 有序位号段；Source 可为装置编号/设备类型/专业/区域/固定文本/手动/顺序号/后缀；顺序号按位数补零 |
 | MaterialItem | ProjectId、EquipmentId、Code、Name、Qty | 材料/附件 |
 | DictionaryType/Item | Code、Name、SortOrder、IsActive | 编码定义 |
 | AuditLog | UserName、Action、EntityType、EntityId | 审计 |

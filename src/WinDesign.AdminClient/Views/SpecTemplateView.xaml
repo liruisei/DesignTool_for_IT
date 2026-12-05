@@ -1,0 +1,394 @@
+<UserControl x:Class="WinDesign.AdminClient.Views.SpecTemplateView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TabControl Grid.Row="0">
+            <!-- ================= 模板 ================= -->
+            <TabItem Header="规格书模板">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="240" MinWidth="180" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="340" MinWidth="280" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" MinWidth="360" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource Card}" Margin="0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <Grid Margin="0,0,0,10">
+                                <TextBlock Text="规格书模板" Style="{StaticResource SectionTitle}"
+                                           VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Content="新建" Command="{Binding NewTemplateCommand}"
+                                            Style="{StaticResource PrimaryButton}" Padding="8,5" />
+                                    <Button Content="删除" Command="{Binding DeleteTemplateCommand}"
+                                            Style="{StaticResource DangerButton}" Margin="6,0,0,0" Padding="8,5"
+                                            IsEnabled="{Binding HasSelectedTemplate}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <ListBox Grid.Row="1" ItemsSource="{Binding Templates}"
+                                     SelectedItem="{Binding SelectedTemplate}"
+                                     BorderThickness="0" Background="Transparent">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="4,5">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Name}" FontSize="13" />
+                                                <TextBlock Text="{Binding VersionText}" FontSize="10.5"
+                                                           Opacity="0.6" Margin="6,0,0,0" VerticalAlignment="Bottom" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding Code}" FontSize="10.5" Opacity="0.65" />
+                                            <TextBlock Text="{Binding ScopeText}" FontSize="10.5" Opacity="0.55" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{StaticResource Card}" Margin="0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <TextBlock Text="{Binding TemplateEditorTitle}" Style="{StaticResource SectionTitle}"
+                                       TextWrapping="Wrap" Margin="0,0,0,10" />
+
+                            <!-- 右侧留出滚动条安全区：WPF UI 的悬浮滚动条贴边显示，避免压住输入框。 -->
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,14,0">
+                                    <TextBlock Text="模板编码" Style="{StaticResource FieldLabel}" />
+                                    <TextBox Style="{StaticResource Input}" Margin="0,4,0,10"
+                                             Text="{Binding EditTemplateCode, UpdateSourceTrigger=PropertyChanged}" />
+
+                                    <TextBlock Text="模板名称" Style="{StaticResource FieldLabel}" />
+                                    <TextBox Style="{StaticResource Input}" Margin="0,4,0,10"
+                                             Text="{Binding EditTemplateName, UpdateSourceTrigger=PropertyChanged}" />
+
+                                    <TextBlock Text="适用专业" Style="{StaticResource FieldLabel}" />
+                                    <ComboBox Margin="0,4,0,10" ItemsSource="{Binding DisciplineOptions}"
+                                              DisplayMemberPath="Name" SelectedValuePath="Code"
+                                              SelectedValue="{Binding EditTemplateDiscipline}" />
+
+                                    <TextBlock Text="设备类型" Style="{StaticResource FieldLabel}" />
+                                    <ComboBox Margin="0,4,0,10" ItemsSource="{Binding EquipmentTypeOptions}"
+                                              DisplayMemberPath="Name" SelectedValuePath="Code"
+                                              SelectedValue="{Binding EditTemplateEquipmentTypeCode}" />
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="版本号" Style="{StaticResource FieldLabel}" />
+                                            <TextBox Style="{StaticResource Input}" Margin="0,4,0,0"
+                                                     Text="{Binding EditTemplateVersion, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="排序" Style="{StaticResource FieldLabel}" />
+                                            <TextBox Style="{StaticResource Input}" Margin="0,4,0,0"
+                                                     Text="{Binding EditTemplateSortOrder, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <CheckBox Content="启用该模板" IsChecked="{Binding EditTemplateIsActive}"
+                                              Margin="0,0,0,10" FontSize="13" />
+
+                                    <TextBlock Text="说明" Style="{StaticResource FieldLabel}" />
+                                    <TextBox Style="{StaticResource InputMultiline}" Margin="0,4,0,0" MinHeight="70"
+                                             Text="{Binding EditTemplateDescription, UpdateSourceTrigger=PropertyChanged}" />
+
+                                    <TextBlock Style="{StaticResource MutedText}" Margin="0,8,0,0"
+                                               TextWrapping="Wrap"
+                                               Text="专业和设备类型都可留空表示不限。指定设备类型后，专业必须与类型定义一致。" />
+                                </StackPanel>
+                            </ScrollViewer>
+
+                            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Content="保存模板" Command="{Binding SaveTemplateCommand}"
+                                        Style="{StaticResource PrimaryButton}" />
+                                <Button Content="取消" Command="{Binding CancelTemplateEditCommand}"
+                                        Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Column="4" Style="{StaticResource Card}" Margin="0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <Grid>
+                                <TextBlock Text="{Binding TemplateParameterCountText}"
+                                           Style="{StaticResource SectionTitle}" VerticalAlignment="Center" />
+                                <TextBlock Text="顺序即保存顺序" Style="{StaticResource MutedText}"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </Grid>
+
+                            <Grid Grid.Row="1" Margin="0,10,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <ComboBox ItemsSource="{Binding AvailableParameters}"
+                                          DisplayMemberPath="Display"
+                                          SelectedItem="{Binding SelectedAvailableParameter}"
+                                          ToolTip="从全局参数库选择要加入模板的参数" />
+
+                                <Button Grid.Column="1" Content="添加参数" Command="{Binding AddTemplateParameterCommand}"
+                                        Style="{StaticResource PrimaryButton}" Margin="6,0,0,0" Padding="8,5" />
+                                <Button Grid.Column="2" Content="上移" Command="{Binding MoveTemplateParameterUpCommand}"
+                                        Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" Padding="8,5" />
+                                <Button Grid.Column="3" Content="下移" Command="{Binding MoveTemplateParameterDownCommand}"
+                                        Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Padding="8,5" />
+                            </Grid>
+
+                            <DataGrid Grid.Row="2" ItemsSource="{Binding TemplateParameterRows}"
+                                      SelectedItem="{Binding SelectedTemplateParameterRow}"
+                                      AutoGenerateColumns="False" CanUserAddRows="False"
+                                      HeadersVisibility="Column">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="参数编码" Binding="{Binding Code}" Width="110"
+                                                        IsReadOnly="True" />
+                                    <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="*"
+                                                        IsReadOnly="True" />
+                                    <DataGridTextColumn Header="类型" Binding="{Binding TypeText}" Width="90"
+                                                        IsReadOnly="True" />
+                                    <DataGridTextColumn Header="单位" Binding="{Binding UnitText}" Width="60"
+                                                        IsReadOnly="True" />
+                                    <DataGridCheckBoxColumn Header="必填" Width="55"
+                                                            Binding="{Binding IsRequired, UpdateSourceTrigger=PropertyChanged}" />
+                                    <DataGridTemplateColumn Header="默认值（留空继承）" Width="*">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Grid>
+                                                    <ComboBox ItemsSource="{Binding OptionsWithBlank}"
+                                                              Text="{Binding DefaultValueOverride, UpdateSourceTrigger=PropertyChanged}"
+                                                              IsEditable="{Binding AllowCustomValue}"
+                                                              Visibility="{Binding HasOptions, Converter={StaticResource BoolToVis}}"
+                                                              ToolTip="{Binding DefaultHint}"
+                                                              BorderThickness="0" Background="Transparent" />
+                                                    <TextBox Text="{Binding DefaultValueOverride, UpdateSourceTrigger=PropertyChanged}"
+                                                             Visibility="{Binding HasNoOptions, Converter={StaticResource BoolToVis}}"
+                                                             ToolTip="{Binding DefaultHint}" BorderThickness="0"
+                                                             Background="Transparent" Padding="2,1" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                    <DataGridTemplateColumn Header="允许自定义" Width="90">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <CheckBox IsChecked="{Binding AllowCustomValue, UpdateSourceTrigger=PropertyChanged}"
+                                                          IsEnabled="{Binding HasOptions}"
+                                                          HorizontalAlignment="Center"
+                                                          ToolTip="关闭：只能选字典值；打开：字典值作建议，也可手输" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+
+                            <StackPanel Grid.Row="3" Margin="0,8,0,0">
+                                <Button Content="移除选中参数" Command="{Binding RemoveTemplateParameterCommand}"
+                                        Style="{StaticResource DangerButton}" HorizontalAlignment="Left" Padding="10,5" />
+                                <TextBlock Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap"
+                                           Text="参数来自「参数库」页签，模板只保存编排。删除参数库条目时，被模板引用的会拒绝删除。" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ================= 参数库 ================= -->
+            <TabItem Header="参数库">
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="280" MinWidth="220" />
+                        <ColumnDefinition Width="12" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource Card}" Margin="0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <Grid Margin="0,0,0,10">
+                                <TextBlock Text="规格书参数" Style="{StaticResource SectionTitle}"
+                                           VerticalAlignment="Center" />
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Content="新建" Command="{Binding NewParameterCommand}"
+                                            Style="{StaticResource PrimaryButton}" Padding="8,5" />
+                                    <Button Content="删除" Command="{Binding DeleteParameterCommand}"
+                                            Style="{StaticResource DangerButton}" Margin="6,0,0,0" Padding="8,5"
+                                            IsEnabled="{Binding HasSelectedParameter}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <ListBox Grid.Row="1" ItemsSource="{Binding Parameters}"
+                                     SelectedItem="{Binding SelectedParameter}"
+                                     BorderThickness="0" Background="Transparent">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="4,5">
+                                            <TextBlock Text="{Binding Name}" FontSize="13" />
+                                            <TextBlock FontSize="10.5" Opacity="0.65">
+                                                <!-- Run.Text 默认双向绑定，只读计算属性必须显式 OneWay。 -->
+                                                <Run Text="{Binding Code, Mode=OneWay}" />
+                                                <Run Text=" · " />
+                                                <Run Text="{Binding TypeText, Mode=OneWay}" />
+                                                <Run Text=" · " />
+                                                <Run Text="{Binding UsageText, Mode=OneWay}" />
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{StaticResource Card}" Margin="0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <TextBlock Text="{Binding ParameterEditorTitle}" Style="{StaticResource SectionTitle}"
+                                       TextWrapping="Wrap" Margin="0,0,0,10" />
+
+                            <!-- 右侧留出滚动条安全区：WPF UI 的悬浮滚动条贴边显示，避免压住输入框。 -->
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="0,0,14,0">
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="参数编码" Style="{StaticResource FieldLabel}" />
+                                            <TextBox Style="{StaticResource Input}" Margin="0,4,0,0"
+                                                     Text="{Binding EditParameterCode, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="参数名称" Style="{StaticResource FieldLabel}" />
+                                            <TextBox Style="{StaticResource Input}" Margin="0,4,0,0"
+                                                     Text="{Binding EditParameterName, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="值类型" Style="{StaticResource FieldLabel}" />
+                                            <ComboBox Margin="0,4,0,0" ItemsSource="{Binding ValueTypeOptions}"
+                                                      DisplayMemberPath="Name" SelectedValuePath="Code"
+                                                      SelectedValue="{Binding EditParameterValueType}" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="单位" Style="{StaticResource FieldLabel}" />
+                                            <TextBox Style="{StaticResource Input}" Margin="0,4,0,0"
+                                                     Text="{Binding EditParameterUnit, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel Visibility="{Binding IsParameterOptionType, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="可选值（来自字典管理）" Style="{StaticResource FieldLabel}" />
+                                        <ListBox ItemsSource="{Binding ParameterOptionValues}" Margin="0,4,0,4"
+                                                 MinHeight="60" MaxHeight="110"
+                                                 ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                                        <TextBlock Text="{Binding ParameterDictionaryHint}" Style="{StaticResource MutedText}"
+                                                   Margin="0,0,0,10" TextWrapping="Wrap" />
+                                    </StackPanel>
+
+                                    <TextBlock Text="默认值" Style="{StaticResource FieldLabel}" />
+                                    <TextBox Style="{StaticResource Input}" Margin="0,4,0,10"
+                                             Visibility="{Binding IsParameterTextType, Converter={StaticResource BoolToVis}}"
+                                             Text="{Binding EditParameterDefaultValue, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ComboBox Margin="0,4,0,10" IsEditable="False"
+                                              Visibility="{Binding IsParameterOptionType, Converter={StaticResource BoolToVis}}"
+                                              ItemsSource="{Binding ParameterOptionValues}"
+                                              SelectedItem="{Binding EditParameterDefaultValue}" />
+                                    <TextBlock Style="{StaticResource MutedText}" Margin="0,-6,0,10" TextWrapping="Wrap"
+                                               Text="单选类型的可选值与默认值都来自选项字典；在「字典管理」中增删值后回到本页刷新即可。" />
+
+                                    <TextBlock Text="说明" Style="{StaticResource FieldLabel}" />
+                                    <TextBox Style="{StaticResource InputMultiline}" Margin="0,4,0,10" MinHeight="60"
+                                             Text="{Binding EditParameterDescription, UpdateSourceTrigger=PropertyChanged}" />
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="排序" Style="{StaticResource FieldLabel}" />
+                                            <TextBox Style="{StaticResource Input}" Margin="0,4,0,0"
+                                                     Text="{Binding EditParameterSortOrder, UpdateSourceTrigger=PropertyChanged}" />
+                                        </StackPanel>
+                                        <CheckBox Grid.Column="2" Content="启用该参数" VerticalAlignment="Bottom"
+                                                  Margin="0,0,0,6" IsChecked="{Binding EditParameterIsActive}" />
+                                    </Grid>
+
+                                    <TextBlock Text="{Binding ParameterUsageText}" Foreground="{StaticResource DangerBrush}"
+                                               Margin="0,4,0,0" TextWrapping="Wrap"
+                                               Visibility="{Binding ParameterUsageText, Converter={StaticResource StringToVis}}" />
+                                </StackPanel>
+                            </ScrollViewer>
+
+                            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button Content="保存参数" Command="{Binding SaveParameterCommand}"
+                                        Style="{StaticResource PrimaryButton}" />
+                                <Button Content="取消" Command="{Binding CancelParameterEditCommand}"
+                                        Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <StackPanel Grid.Row="1" Margin="0,8,0,0">
+            <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource SuccessBrush}"
+                       TextWrapping="Wrap"
+                       Visibility="{Binding StatusMessage, Converter={StaticResource StringToVis}}" />
+            <TextBlock Text="{Binding ErrorMessage}" Foreground="{StaticResource DangerBrush}"
+                       Margin="0,4,0,0" TextWrapping="Wrap"
+                       Visibility="{Binding ErrorMessage, Converter={StaticResource StringToVis}}" />
+        </StackPanel>
+    </Grid>
+</UserControl>

@@ -1,14 +1,17 @@
-using WinDesign.Client.Services;
+﻿using WinDesign.Client.Services;
+using WinDesign.Client.ViewModels;
 using WinDesign.Contracts.Auth;
 using WinDesign.Contracts.Common;
 using WinDesign.Contracts.Dictionaries;
 using WinDesign.Contracts.Equipment;
 using WinDesign.Contracts.Materials;
 using WinDesign.Contracts.Numbering;
+using WinDesign.Contracts.OptionDictionaries;
 using WinDesign.Contracts.Pbs;
 using WinDesign.Contracts.Permissions;
 using WinDesign.Contracts.Plants;
 using WinDesign.Contracts.Projects;
+using WinDesign.Contracts.SpecTemplates;
 using WinDesign.Contracts.Telecom;
 using WinDesign.Contracts.Users;
 using WinDesign.Contracts.Workspaces;
@@ -409,6 +412,421 @@ public sealed class FakeApiClient : IApiClient
     public Task DeleteDictionaryItemAsync(Guid id, CancellationToken ct = default) =>
         throw new NotSupportedException();
 
+    // ---------- 通用选项字典 ----------
+
+    public List<OptionDictionaryDto> OptionDictionaries { get; } = new();
+
+    public Task<IReadOnlyList<OptionDictionaryDto>> GetOptionDictionariesAsync(
+        bool activeOnly = false,
+        CancellationToken ct = default)
+    {
+        var items = OptionDictionaries
+            .Where(x => !activeOnly || x.IsActive)
+            .OrderBy(x => x.SortOrder)
+            .ThenBy(x => x.Code)
+            .ToList();
+        return Task.FromResult<IReadOnlyList<OptionDictionaryDto>>(items);
+    }
+
+    public Task<OptionDictionaryDto> CreateOptionDictionaryAsync(
+        OptionDictionaryUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var code = request.Code.Trim().ToUpperInvariant();
+        if (OptionDictionaries.Any(x =>
+                string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ApiException("字典编码已存在");
+        }
+
+        var dto = BuildOptionDictionaryDto(
+            Guid.NewGuid(), code, request.Name, request.Description, false,
+            request.IsActive, request.SortOrder, request.Values, 0, DateTime.UtcNow);
+        OptionDictionaries.Add(dto);
+        return Task.FromResult(dto);
+    }
+
+    public Task<OptionDictionaryDto> UpdateOptionDictionaryAsync(
+        Guid id,
+        OptionDictionaryUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var index = OptionDictionaries.FindIndex(x => x.Id == id);
+        if (index < 0)
+        {
+            throw new ApiException("字典不存在");
+        }
+
+        var existing = OptionDictionaries[index];
+        var dto = BuildOptionDictionaryDto(
+            existing.Id, existing.Code, request.Name, request.Description,
+            existing.IsSystem, request.IsActive, request.SortOrder, request.Values,
+            existing.UsageCount, existing.CreatedAt);
+        OptionDictionaries[index] = dto;
+
+        // 与服务端一致：字典值变更同步到引用它的参数可选值投影。
+        var values = dto.Items.Select(x => x.Value).ToList();
+        for (var i = 0; i < SpecParameters.Count; i++)
+        {
+            if (SpecParameters[i].OptionDictionaryId == id)
+            {
+                SpecParameters[i] = SpecParameters[i] with { Options = values };
+            }
+        }
+
+        return Task.FromResult(dto);
+    }
+
+    public Task DeleteOptionDictionaryAsync(Guid id, CancellationToken ct = default)
+    {
+        var dictionary = OptionDictionaries.FirstOrDefault(x => x.Id == id)
+                         ?? throw new ApiException("字典不存在");
+        if (dictionary.IsSystem)
+        {
+            throw new ApiException("系统字典不能删除");
+        }
+        if (SpecParameters.Any(x => x.OptionDictionaryId == id))
+        {
+            throw new ApiException("字典被规格书参数引用，不能删除");
+        }
+
+        OptionDictionaries.RemoveAll(x => x.Id == id);
+        return Task.CompletedTask;
+    }
+
+    private static OptionDictionaryDto BuildOptionDictionaryDto(
+        Guid id,
+        string code,
+        string name,
+        string? description,
+        bool isSystem,
+        bool isActive,
+        int sortOrder,
+        IReadOnlyList<string>? values,
+        int usageCount,
+        DateTime createdAt)
+    {
+        var items = (values ?? Array.Empty<string>())
+            .Select(x => x.Trim())
+            .Where(x => x.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select((value, index) => new OptionDictionaryItemDto
+            {
+                Id = Guid.NewGuid(),
+                Value = value,
+                SortOrder = index
+            })
+            .ToList();
+
+        return new OptionDictionaryDto
+        {
+            Id = id,
+            Code = code,
+            Name = name.Trim(),
+            Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim(),
+            IsSystem = isSystem,
+            IsActive = isActive,
+            SortOrder = sortOrder,
+            UsageCount = usageCount,
+            Items = items,
+            CreatedAt = createdAt,
+            UpdatedAt = DateTime.UtcNow
+        };
+    }
+
+    // ---------- 规格书参数库与模板 ----------
+
+    public List<SpecParameterDefinitionDto> SpecParameters { get; } = new();
+    public List<SpecTemplateDto> SpecTemplates { get; } = new();
+
+    public Task<IReadOnlyList<SpecParameterDefinitionDto>> GetSpecParametersAsync(
+        bool includeInactive = true,
+        string? search = null,
+        CancellationToken ct = default)
+    {
+        IEnumerable<SpecParameterDefinitionDto> query = SpecParameters;
+        if (!includeInactive)
+        {
+            query = query.Where(x => x.IsActive);
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            query = query.Where(x => x.Code.Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                                     x.Name.Contains(search, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return Task.FromResult<IReadOnlyList<SpecParameterDefinitionDto>>(
+            query.OrderBy(x => x.SortOrder).ThenBy(x => x.Code).ToList());
+    }
+
+    public Task<SpecParameterDefinitionDto> CreateSpecParameterAsync(
+        SpecParameterUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var code = request.Code.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(request.Name))
+        {
+            throw new ApiException("参数编码和名称不能为空");
+        }
+        if (SpecParameters.Any(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ApiException("参数编码已存在");
+        }
+
+        var dto = BuildSpecParameterDto(Guid.NewGuid(), request, 0, DateTime.UtcNow);
+        SpecParameters.Add(dto);
+        return Task.FromResult(dto);
+    }
+
+    public Task<SpecParameterDefinitionDto> UpdateSpecParameterAsync(
+        Guid id,
+        SpecParameterUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var index = SpecParameters.FindIndex(x => x.Id == id);
+        if (index < 0)
+        {
+            throw new ApiException("参数不存在");
+        }
+
+        var code = request.Code.Trim().ToUpperInvariant();
+        if (SpecParameters.Any(x => x.Id != id &&
+                                    string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ApiException("参数编码已存在");
+        }
+
+        var usageCount = SpecTemplates.Count(t => t.Parameters.Any(p => p.ParameterId == id));
+        var dto = BuildSpecParameterDto(
+            id, request, usageCount, SpecParameters[index].CreatedAt,
+            SpecParameters[index].OptionDictionaryId);
+        SpecParameters[index] = dto;
+        return Task.FromResult(dto);
+    }
+
+    public Task DeleteSpecParameterAsync(Guid id, CancellationToken ct = default)
+    {
+        if (SpecTemplates.Any(t => t.Parameters.Any(p => p.ParameterId == id)))
+        {
+            throw new ApiException("参数已被模板引用，不能删除");
+        }
+
+        SpecParameters.RemoveAll(x => x.Id == id);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<SpecTemplateDto>> GetSpecTemplatesAsync(
+        bool activeOnly = false,
+        CancellationToken ct = default)
+    {
+        var items = SpecTemplates
+            .Where(x => !activeOnly || x.IsActive)
+            .OrderBy(x => x.SortOrder)
+            .ThenBy(x => x.Code)
+            .ToList();
+        return Task.FromResult<IReadOnlyList<SpecTemplateDto>>(items);
+    }
+
+    public Task<SpecTemplateDto> CreateSpecTemplateAsync(
+        SpecTemplateUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var code = request.Code.Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(request.Name))
+        {
+            throw new ApiException("模板编码和名称不能为空");
+        }
+        if (SpecTemplates.Any(x => string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ApiException("模板编码已存在");
+        }
+
+        var dto = BuildSpecTemplateDto(Guid.NewGuid(), request, DateTime.UtcNow);
+        SpecTemplates.Add(dto);
+        return Task.FromResult(dto);
+    }
+
+    public Task<SpecTemplateDto> UpdateSpecTemplateAsync(
+        Guid id,
+        SpecTemplateUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var index = SpecTemplates.FindIndex(x => x.Id == id);
+        if (index < 0)
+        {
+            throw new ApiException("规格书模板不存在");
+        }
+
+        var code = request.Code.Trim().ToUpperInvariant();
+        if (SpecTemplates.Any(x => x.Id != id &&
+                                   string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new ApiException("模板编码已存在");
+        }
+
+        var dto = BuildSpecTemplateDto(id, request, SpecTemplates[index].CreatedAt);
+        SpecTemplates[index] = dto;
+        return Task.FromResult(dto);
+    }
+
+    public Task DeleteSpecTemplateAsync(Guid id, CancellationToken ct = default)
+    {
+        SpecTemplates.RemoveAll(x => x.Id == id);
+        return Task.CompletedTask;
+    }
+
+    private SpecParameterDefinitionDto BuildSpecParameterDto(
+        Guid id,
+        SpecParameterUpsertRequest request,
+        int usageCount,
+        DateTime createdAt,
+        Guid? existingDictionaryId = null)
+    {
+        var code = request.Code.Trim().ToUpperInvariant();
+        var name = request.Name.Trim();
+        var isOption = string.Equals(
+            request.ValueType, SpecParameterValueTypes.Option, StringComparison.OrdinalIgnoreCase);
+        var defaultValue = string.IsNullOrWhiteSpace(request.DefaultValue)
+            ? null
+            : request.DefaultValue.Trim();
+
+        Guid? dictionaryId = null;
+        string? dictionaryCode = null;
+        var options = new List<string>();
+
+        if (isOption)
+        {
+            var dictionaryIndex = existingDictionaryId is Guid existingId
+                ? OptionDictionaries.FindIndex(x => x.Id == existingId)
+                : -1;
+            if (dictionaryIndex < 0)
+            {
+                var codeForParameter = "SPEC." + code;
+                dictionaryIndex = OptionDictionaries.FindIndex(x => x.Code == codeForParameter);
+                if (dictionaryIndex < 0)
+                {
+                    OptionDictionaries.Add(BuildOptionDictionaryDto(
+                        Guid.NewGuid(), codeForParameter, name, null, false, true,
+                        request.SortOrder, request.Options, 0, DateTime.UtcNow));
+                    dictionaryIndex = OptionDictionaries.Count - 1;
+                }
+            }
+
+            var dictionary = OptionDictionaries[dictionaryIndex];
+            OptionDictionaries[dictionaryIndex] = request.Options is not null
+                ? BuildOptionDictionaryDto(
+                    dictionary.Id, dictionary.Code, name, dictionary.Description,
+                    dictionary.IsSystem, dictionary.IsActive, request.SortOrder,
+                    request.Options, dictionary.UsageCount, dictionary.CreatedAt)
+                : dictionary with { Name = name, SortOrder = request.SortOrder };
+
+            dictionary = OptionDictionaries[dictionaryIndex];
+            dictionaryId = dictionary.Id;
+            dictionaryCode = dictionary.Code;
+            options = dictionary.Items.Select(x => x.Value).ToList();
+
+            if (defaultValue is not null &&
+                !options.Contains(defaultValue, StringComparer.OrdinalIgnoreCase))
+            {
+                throw new ApiException("默认值必须来自字典中的可选值");
+            }
+        }
+
+        return new SpecParameterDefinitionDto
+        {
+            Id = id,
+            Code = code,
+            Name = name,
+            ValueType = request.ValueType,
+            Unit = string.IsNullOrWhiteSpace(request.Unit) ? null : request.Unit.Trim(),
+            Options = options,
+            OptionDictionaryId = dictionaryId,
+            OptionDictionaryCode = dictionaryCode,
+            DefaultValue = defaultValue,
+            Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
+            SortOrder = request.SortOrder,
+            IsActive = request.IsActive,
+            UsageCount = usageCount,
+            CreatedAt = createdAt,
+            UpdatedAt = DateTime.UtcNow
+        };
+    }
+
+    private SpecTemplateDto BuildSpecTemplateDto(
+        Guid id,
+        SpecTemplateUpsertRequest request,
+        DateTime createdAt)
+    {
+        var parameters = new List<SpecTemplateParameterDto>();
+        var order = 0;
+        foreach (var item in request.Parameters ?? Array.Empty<SpecTemplateParameterUpsertRequest>())
+        {
+            var definition = SpecParameters.FirstOrDefault(x => x.Id == item.ParameterId)
+                             ?? throw new ApiException("存在无效的参数引用");
+            var overrideValue = string.IsNullOrWhiteSpace(item.DefaultValue)
+                ? null
+                : item.DefaultValue.Trim();
+
+            if (!item.AllowCustomValue &&
+                string.Equals(definition.ValueType, SpecParameterValueTypes.Option,
+                    StringComparison.OrdinalIgnoreCase) &&
+                overrideValue is not null &&
+                !definition.Options.Contains(overrideValue, StringComparer.OrdinalIgnoreCase))
+            {
+                throw new ApiException("参数默认值必须来自字典可选值");
+            }
+
+            parameters.Add(new SpecTemplateParameterDto
+            {
+                Id = Guid.NewGuid(),
+                ParameterId = definition.Id,
+                ParameterCode = definition.Code,
+                ParameterName = definition.Name,
+                ValueType = definition.ValueType,
+                Unit = definition.Unit,
+                Options = definition.Options,
+                ParameterDefaultValue = definition.DefaultValue,
+                DefaultValueOverride = overrideValue,
+                DefaultValue = overrideValue ?? definition.DefaultValue,
+                AllowCustomValue = item.AllowCustomValue,
+                IsRequired = item.IsRequired,
+                SortOrder = order++
+            });
+        }
+
+        var typeCode = string.IsNullOrWhiteSpace(request.EquipmentTypeCode)
+            ? null
+            : request.EquipmentTypeCode.Trim();
+        var type = typeCode is null
+            ? null
+            : EquipmentTypes.FirstOrDefault(x =>
+                x.TypeCode == "EQUIPMENT_TYPE" &&
+                string.Equals(x.Code, typeCode, StringComparison.OrdinalIgnoreCase));
+        var discipline = string.IsNullOrWhiteSpace(request.Discipline)
+            ? null
+            : request.Discipline.Trim();
+
+        return new SpecTemplateDto
+        {
+            Id = id,
+            Code = request.Code.Trim().ToUpperInvariant(),
+            Name = request.Name.Trim(),
+            Discipline = discipline,
+            DisciplineName = DisciplineCatalog.Display(discipline),
+            EquipmentTypeCode = type?.Code ?? typeCode,
+            EquipmentTypeName = type?.Name,
+            Version = request.Version,
+            IsActive = request.IsActive,
+            Description = string.IsNullOrWhiteSpace(request.Description)
+                ? null
+                : request.Description.Trim(),
+            SortOrder = request.SortOrder,
+            Parameters = parameters,
+            CreatedAt = createdAt,
+            UpdatedAt = DateTime.UtcNow
+        };
+    }
+
     public Task<IReadOnlyList<PbsNodeDto>> GetPbsNodesAsync(Guid plantId, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyList<PbsNodeDto>>(
             PbsNodes.Where(x => x.PlantId == plantId).ToList());
@@ -655,6 +1073,17 @@ public sealed class FakeApiClient : IApiClient
         CancellationToken ct = default)
     {
         var equipment = Equipments.FirstOrDefault(x => x.Id == equipmentId);
+        var template = request.TemplateId is Guid templateId
+            ? SpecTemplates.FirstOrDefault(x => x.Id == templateId)
+              ?? throw new ApiException("规格书模板不存在")
+            : null;
+        var requiredKeys = template?.Parameters
+            .Where(x => x.IsRequired)
+            .Select(x => x.ParameterName)
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList() ?? new List<string>();
+
         var dto = new EquipmentSpecDto
         {
             Id = Guid.NewGuid(),
@@ -664,6 +1093,9 @@ public sealed class FakeApiClient : IApiClient
             SpecCode = request.SpecCode,
             SpecName = request.SpecName,
             Parameters = request.Parameters ?? Array.Empty<SpecParameterDto>(),
+            TemplateId = template?.Id,
+            TemplateCode = template?.Code,
+            RequiredKeys = requiredKeys,
             Version = 1,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
@@ -920,11 +1352,9 @@ public sealed class FakeApiClient : IApiClient
         Task.FromResult(NumberingRules.TryGetValue(projectId, out var rule)
             ? rule
             : new NumberingRuleDto(
-                Guid.Empty, projectId,
-                string.Empty, string.Empty, EquipmentTagFormat.DefaultPrefixLength,
-                string.Empty, string.Empty, EquipmentTagFormat.DefaultTypeLength,
-                EquipmentTagFormat.DefaultSequenceLength, string.Empty,
-                EquipmentTagFormat.DefaultSuffixLength));
+                Guid.Empty,
+                projectId,
+                EquipmentTagFormat.CreateDefaultSegments()));
 
     public Task<NumberingRuleDto> SaveNumberingRuleAsync(
         Guid projectId,
@@ -934,20 +1364,60 @@ public sealed class FakeApiClient : IApiClient
         var existingId = NumberingRules.TryGetValue(projectId, out var existing) && existing.Id != Guid.Empty
             ? existing.Id
             : Guid.NewGuid();
-        var rule = new NumberingRuleDto(
-            existingId,
-            projectId,
-            request.PrefixField,
-            request.PrefixSeparator,
-            request.PrefixLength,
-            request.EquipmentTypeField,
-            request.TypeSeparator,
-            request.TypeLength,
-            request.SequenceLength,
-            request.Suffix,
-            request.SuffixLength);
+        var segments = request.Segments
+            .Select((segment, index) => new NumberingSegmentDto(
+                segment.Id ?? Guid.NewGuid(),
+                index + 1,
+                segment.Source,
+                segment.Separator,
+                segment.Length,
+                segment.FixedText))
+            .ToList();
+        var rule = new NumberingRuleDto(existingId, projectId, segments);
         NumberingRules[projectId] = rule;
         return Task.FromResult(rule);
+    }
+
+    public Task<NextSequenceDto> GetNextSequenceAsync(
+        Guid projectId,
+        string prefix,
+        string suffix,
+        int length,
+        CancellationToken ct = default)
+    {
+        var prefixPart = (prefix ?? string.Empty).ToUpperInvariant();
+        var suffixPart = (suffix ?? string.Empty).ToUpperInvariant();
+        long max = 0;
+
+        foreach (var equipment in Equipments)
+        {
+            var tag = equipment.TagNo.ToUpperInvariant();
+            if (tag.Length <= prefixPart.Length + suffixPart.Length ||
+                !tag.StartsWith(prefixPart, StringComparison.Ordinal) ||
+                !tag.EndsWith(suffixPart, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var middle = tag.Substring(
+                prefixPart.Length,
+                tag.Length - prefixPart.Length - suffixPart.Length);
+            if (middle.Length <= 12 &&
+                middle.All(char.IsDigit) &&
+                long.TryParse(middle, out var value) &&
+                value > max)
+            {
+                max = value;
+            }
+        }
+
+        var next = (max + 1).ToString();
+        if (next.Length > length)
+        {
+            throw new ApiException("顺序号已用尽");
+        }
+
+        return Task.FromResult(new NextSequenceDto(next.PadLeft(length, '0')));
     }
 
     private TelecomRoomDto BuildTelecomRoomDto(

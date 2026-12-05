@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WinDesign.Client.Services;
@@ -680,13 +680,27 @@ public partial class MainViewModel : ObservableObject
             }
 
             var types = await _session.Api.GetDictionaryItemsAsync("EQUIPMENT_TYPE");
+            var rule = await _session.Api.GetNumberingRuleAsync(project.Id);
+            Func<string, string, int, CancellationToken, Task<string?>> nextSequence =
+                async (prefix, suffix, length, token) =>
+                {
+                    var result = await _session.Api.GetNextSequenceAsync(
+                        project.Id, prefix, suffix, length, token);
+                    return result.Sequence;
+                };
+
             var editorContext = new EquipmentEditorContext(
                 null,
                 false,
                 buildings,
                 types.ToList(),
                 // 该装置下只有一栋建筑时直接带出；多栋时必须由用户明确选择。
-                DefaultPbsNodeId: buildings.Count == 1 ? buildings[0].Id : null);
+                DefaultPbsNodeId: buildings.Count == 1 ? buildings[0].Id : null,
+                NumberingRule: rule,
+                UnitCodeByPbsNodeId: BuildPbsAncestorMap(_pbsNodes, "Unit"),
+                AreaCodeByPbsNodeId: BuildPbsAncestorMap(_pbsNodes, "Area"),
+                DefaultUnitCode: _session.UnitCode,
+                NextSequenceAsync: nextSequence);
 
             var saved = false;
             _equipmentDialogs.EditEquipment(editorContext, async request =>
@@ -719,6 +733,39 @@ public partial class MainViewModel : ObservableObject
         {
             StatusText = "新增设备失败：" + ex.Message;
         }
+    }
+
+    /// <summary>PBS 节点 → 最近上级指定类型节点的编码（Unit/Area）。</summary>
+    private static Dictionary<Guid, string> BuildPbsAncestorMap(
+        IReadOnlyList<PbsNodeDto> nodes,
+        string nodeType)
+    {
+        var byId = nodes.ToDictionary(x => x.Id);
+        var map = new Dictionary<Guid, string>();
+
+        foreach (var node in nodes)
+        {
+            var current = node;
+            var visited = new HashSet<Guid>();
+            while (visited.Add(current.Id))
+            {
+                if (string.Equals(current.NodeType, nodeType, StringComparison.OrdinalIgnoreCase))
+                {
+                    map[node.Id] = current.Code;
+                    break;
+                }
+
+                if (current.ParentId is not Guid parentId ||
+                    !byId.TryGetValue(parentId, out var parent))
+                {
+                    break;
+                }
+
+                current = parent;
+            }
+        }
+
+        return map;
     }
 
     /// <summary>所选装置下的全部建筑物；新建设备必须明确归属到其中一栋。</summary>

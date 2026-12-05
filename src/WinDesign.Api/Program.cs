@@ -10,6 +10,10 @@ using WinDesign.Infrastructure;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// 以 Windows 服务方式运行时接管生命周期与内容根目录；控制台运行时为空操作。
+// 服务在 Production 环境启动，读取 exe 同目录下的 appsettings.Production.json。
+builder.Host.UseWindowsService();
+
 builder.Services
     .AddControllers()
     .AddJsonOptions(options =>
@@ -120,6 +124,8 @@ using (var scope = app.Services.CreateScope())
     await DatabaseSeeder.EnsurePermissionCatalogAsync(db);
     await DatabaseSeeder.EnsureEquipmentTypeCatalogAsync(db);
     await DatabaseSeeder.EnsureSwitchModelsAsync(db);
+    await DatabaseSeeder.EnsureSpecTemplateCatalogAsync(db);
+    await DatabaseSeeder.EnsureOptionDictionariesAsync(db);
     app.Logger.LogInformation("数据库已就绪：{Provider}", provider);
 }
 

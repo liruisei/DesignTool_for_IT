@@ -1,7 +1,8 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows.Data;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using WinDesign.Contracts.Dictionaries;
 using WinDesign.Contracts.Equipment;
 using WinDesign.Contracts.Numbering;
@@ -21,22 +22,69 @@ public sealed record EquipmentEditorContext(
     IReadOnlyDictionary<Guid, string>? UnitCodeByPbsNodeId = null,
     IReadOnlyList<string>? UnitCodeOptions = null,
     string? DefaultUnitCode = null,
-    string PbsFieldLabel = "所属建筑物");
+    string PbsFieldLabel = "所属建筑物",
+    IReadOnlyDictionary<Guid, string>? AreaCodeByPbsNodeId = null,
+    Func<string, string, int, CancellationToken, Task<string?>>? NextSequenceAsync = null);
 
+/// <summary>属性页中的一段位号输入。自动来源只读展示，Manual/Suffix/Sequence 可编辑。</summary>
+public partial class EquipmentTagSegmentRowViewModel : ObservableObject
+{
+    private readonly EquipmentEditorViewModel _owner;
+
+    public EquipmentTagSegmentRowViewModel(
+        NumberingSegmentDto segment,
+        string displaySeparator,
+        EquipmentEditorViewModel owner)
+    {
+        Segment = segment;
+        DisplaySeparator = displaySeparator;
+        _owner = owner;
+    }
+
+    public NumberingSegmentDto Segment { get; }
+    public string Source => Segment.Source;
+    public string SourceName => NumberingFields.DisplayName(Source);
+    public int Length => Segment.Length;
+    public string DisplaySeparator { get; }
+
+    public bool IsEditable => NumberingFields.IsVariableSource(Source);
+    public bool IsReadOnly => !IsEditable;
+    public bool IsSequence => string.Equals(Source, NumberingFields.Sequence, StringComparison.Ordinal);
+    public bool IsFixedText => string.Equals(Source, NumberingFields.FixedText, StringComparison.Ordinal);
+
+    /// <summary>用户输入值（Manual / Sequence / Suffix）。</summary>
+    [ObservableProperty]
+    private string value = string.Empty;
+
+    /// <summary>自动来源/固定文本的只读展示值。</summary>
+    [ObservableProperty]
+    private string displayValue = string.Empty;
+
+    partial void OnValueChanged(string value) => _owner.OnSegmentValueChanged(this);
+}
+
+/// <summary>
+/// 设备属性页：基本信息 + 按项目编号规定动态生成的位号段。
+/// 自动来源（装置/类型/专业/区域/固定文本）只读，Manual/Suffix/Sequence 可编辑；
+/// 新建/复制时顺序号可自动带出，人工修改后不再自动覆盖。
+/// </summary>
 public partial class EquipmentEditorViewModel : ObservableObject
 {
-    private readonly NumberingRuleDto? _rule;
+    private readonly IReadOnlyList<NumberingSegmentDto> _segments;
     private readonly IReadOnlyDictionary<Guid, string> _unitCodeByPbsNodeId;
+    private readonly IReadOnlyDictionary<Guid, string> _areaCodeByPbsNodeId;
+    private readonly Func<string, string, int, CancellationToken, Task<string?>>? _nextSequenceAsync;
     private readonly bool _useComposedTag;
-    /// <summary>新建或复制设备时必须明确所属建筑物。</summary>
-    private readonly bool _requiresBuilding;
-    /// <summary>载入已有位号期间禁止重拼，避免字段尚未填好就把原值覆盖掉。</summary>
+    private readonly bool _isNewOrCopy;
+    private readonly bool _hasUnitCodeSegment;
+
+    /// <summary>载入已有位号期间禁止重拼，避免字段尚未填好就覆盖原值。</summary>
     private bool _suppressRebuild;
-    /// <summary>
-    /// 编辑已有设备时，位号里实际使用的类型段。设备类型编码在管理端被改名后，
-    /// 已实例化设备的位号仍是当初的快照，重拼时要继续沿用该类型段。
-    /// </summary>
-    private string? _tagTypePart;
+    /// <summary>用户是否动过位号相关字段；历史未变位号保存时跳过格式校验。</summary>
+    private bool _tagTouched;
+    private bool _sequenceManuallyEdited;
+    private bool _suppressSequenceEdit;
+    private int _sequenceRequestVersion;
 
     public IReadOnlyList<CodeNameOption> DisciplineOptions => DisciplineCatalog.All;
 
@@ -45,11 +93,10 @@ public partial class EquipmentEditorViewModel : ObservableObject
 
     public ObservableCollection<PbsNodeOption> PbsOptions { get; } = new();
 
-    /// <summary>按位号前缀（装置编码）过滤后的建筑物下拉视图；前缀不是装置编码时不过滤。</summary>
+    /// <summary>按装置编码过滤后的建筑物下拉视图。</summary>
     public ICollectionView? PbsOptionsView { get; }
     public ObservableCollection<DictionaryItemDto> EquipmentTypes { get; } = new();
-    /// <summary>编号规定前缀为装置编号时，可选的装置编号清单。</summary>
-    public ObservableCollection<string> TagPrefixOptions { get; } = new();
+    public ObservableCollection<EquipmentTagSegmentRowViewModel> TagSegments { get; } = new();
 
     [ObservableProperty]
     private string title = "新建设备";
@@ -57,29 +104,16 @@ public partial class EquipmentEditorViewModel : ObservableObject
     [ObservableProperty]
     private string editTagNo = string.Empty;
 
-    /// <summary>新建/复制且项目存在编号规定时，位号按规则分段拼装。</summary>
+    /// <summary>有编号规定段时按段拼装；否则使用自由位号输入。</summary>
     public bool UseComposedTag => _useComposedTag;
     public bool UsePlainTagInput => !_useComposedTag;
-    public bool IsPrefixAuto => _rule?.PrefixField == NumberingFields.UnitCode;
-    public bool IsPrefixManual => !IsPrefixAuto;
-    public bool IsTypeAuto => _rule?.EquipmentTypeField == NumberingFields.EquipmentTypeCode;
-    public bool IsTypeManual => !IsTypeAuto;
-    public string TagSeparator1 => _rule?.PrefixSeparator ?? string.Empty;
-    public string TagSeparator2 => _rule?.TypeSeparator ?? string.Empty;
+
     public string TagComposeHint =>
-        "按项目编号规定拼装；字段不足定义长度时原样保留，超出时按定义长度截断。";
+        "按项目编号规定拼装；自动来源由设备类型/建筑物/专业带出，" +
+        "顺序号按位数左补零，Manual/后缀可手工填写。";
 
     [ObservableProperty]
     private string tagPrefix = string.Empty;
-
-    [ObservableProperty]
-    private string tagTypePart = string.Empty;
-
-    [ObservableProperty]
-    private string tagSequence = string.Empty;
-
-    [ObservableProperty]
-    private string tagSuffix = string.Empty;
 
     [ObservableProperty]
     private string editLoopNo = string.Empty;
@@ -170,23 +204,34 @@ public partial class EquipmentEditorViewModel : ObservableObject
     [ObservableProperty]
     private string? errorMessage;
 
+    /// <summary>自动取号的状态提示；按钮点击或自动取号后给出反馈。</summary>
+    [ObservableProperty]
+    private string? autoSequenceStatus;
+
     public EquipmentEditorViewModel(EquipmentEditorContext context)
     {
-        _rule = context.NumberingRule;
+        _segments = (context.NumberingRule?.Segments ?? Array.Empty<NumberingSegmentDto>())
+            .OrderBy(x => x.SortOrder)
+            .ToList();
+        _useComposedTag = _segments.Count > 0;
+        _hasUnitCodeSegment = _segments.Any(x =>
+            string.Equals(x.Source, NumberingFields.UnitCode, StringComparison.Ordinal));
         _unitCodeByPbsNodeId = context.UnitCodeByPbsNodeId ?? new Dictionary<Guid, string>();
+        _areaCodeByPbsNodeId = context.AreaCodeByPbsNodeId ?? new Dictionary<Guid, string>();
+        _nextSequenceAsync = context.NextSequenceAsync;
+        _isNewOrCopy = context.Equipment is null || context.IsCopy;
         PbsFieldLabel = context.PbsFieldLabel;
-        // 有编号规定时，新建、复制和编辑都按同一格式分段拼装位号。
-        _useComposedTag = _rule is not null;
-        // 新建与复制都要求明确所属建筑物；编辑旧设备保持原有归属即可。
-        _requiresBuilding = context.Equipment is null || context.IsCopy;
 
-        foreach (var code in context.UnitCodeOptions ?? Array.Empty<string>())
-        {
-            TagPrefixOptions.Add(code);
-        }
-        if (!string.IsNullOrWhiteSpace(context.DefaultUnitCode))
+        if (_hasUnitCodeSegment && !string.IsNullOrWhiteSpace(context.DefaultUnitCode))
         {
             TagPrefix = context.DefaultUnitCode;
+        }
+
+        for (var i = 0; i < _segments.Count; i++)
+        {
+            var segment = _segments[i];
+            var separator = i < _segments.Count - 1 ? segment.Separator ?? string.Empty : string.Empty;
+            TagSegments.Add(new EquipmentTagSegmentRowViewModel(segment, separator, this));
         }
 
         foreach (var option in context.PbsOptions)
@@ -199,8 +244,6 @@ public partial class EquipmentEditorViewModel : ObservableObject
         }
 
         PbsOptionsView = CollectionViewSource.GetDefaultView(PbsOptions);
-        PbsOptionsView.Filter = FilterPbsOptions;
-        PbsOptionsView.Refresh();
 
         // 历史数据可能引用了已不存在的类型编码：补一个占位项，避免打开编辑时下拉框清空类型。
         if (context.Equipment?.TypeCode is { Length: > 0 } legacyTypeCode &&
@@ -216,7 +259,9 @@ public partial class EquipmentEditorViewModel : ObservableObject
             EditPbsNodeId = context.DefaultPbsNodeId
                             ?? PbsOptions.FirstOrDefault(x => x.Id is null)?.Id;
             EditLoopNo = context.DefaultLoopNo ?? string.Empty;
+            RefreshAutoValues();
             RebuildTag();
+            TriggerAutoSequence();
             return;
         }
 
@@ -224,7 +269,7 @@ public partial class EquipmentEditorViewModel : ObservableObject
         Title = context.IsCopy ? "复制设备" : "编辑设备：" + equipment.TagNo;
         EditTagNo = context.IsCopy ? string.Empty : equipment.TagNo;
 
-        // 载入期间先禁止重拼，等各字段和现有位号解析完成后再统一生成。
+        // 载入期间先禁止重拼，等字段和现有位号解析完成后再统一生成。
         _suppressRebuild = true;
         try
         {
@@ -232,7 +277,7 @@ public partial class EquipmentEditorViewModel : ObservableObject
             EditName = equipment.Name;
             EditTypeCode = equipment.TypeCode;
 
-            // 设备类型配置了专业时以类型为准（上方赋值已自动带出），否则沿用设备自身专业。
+            // 设备类型配置了专业时以类型为准，否则沿用设备自身专业。
             if (GetDisciplineFromType(equipment.TypeCode) is null)
             {
                 EditDiscipline = equipment.Discipline;
@@ -266,63 +311,59 @@ public partial class EquipmentEditorViewModel : ObservableObject
             _suppressRebuild = false;
         }
 
+        RefreshAutoValues();
+
         if (!_useComposedTag)
         {
             return;
         }
 
-        // 复制：按默认装置与所选类型重新编号；编辑：把现有位号反解析回各字段。
-        bool parsed;
+        if (context.IsCopy)
+        {
+            _tagTouched = true;
+            RebuildTag();
+            TriggerAutoSequence();
+            return;
+        }
+
+        // 编辑：按段反解析；历史位号不符合规则时保留原值，改其他字段仍可保存。
+        _tagTouched = false;
         _suppressRebuild = true;
         try
         {
-            parsed = context.IsCopy || TryFillTagParts(equipment.TagNo);
+            TryFillSegments(equipment.TagNo);
         }
         finally
         {
             _suppressRebuild = false;
         }
 
-        if (parsed)
-        {
-            RebuildTag();
-        }
-        else
-        {
-            // 历史位号不符合当前编号规定：先保留原值，用户调整分段后再按规则重拼。
-            EditTagNo = equipment.TagNo;
-        }
+        EditTagNo = equipment.TagNo;
     }
 
-    /// <summary>
-    /// 选择设备类型后自动带出专业并锁定；类型未配置专业时保留手工选择。
-    /// </summary>
+    /// <summary>选择设备类型后自动带出专业并锁定；类型未配置专业时保留手工选择。</summary>
     partial void OnEditTypeCodeChanged(string? value)
     {
-        if (IsTypeAuto)
-        {
-            // 载入阶段不清除，保留位号中反解析出的类型段；用户主动改选类型时才跟随新编码。
-            if (!_suppressRebuild)
-            {
-                _tagTypePart = null;
-            }
-            RebuildTag();
-        }
-        else
-        {
-            // 编号规定未把设备类型纳入位号时，位号里的类型段仍跟随所选设备类型。
-            TagTypePart = value ?? string.Empty;
-        }
-
         var discipline = GetDisciplineFromType(value);
         if (discipline is null)
         {
             IsDisciplineEditable = true;
+        }
+        else
+        {
+            EditDiscipline = discipline;
+            IsDisciplineEditable = false;
+        }
+
+        if (_suppressRebuild)
+        {
             return;
         }
 
-        EditDiscipline = discipline;
-        IsDisciplineEditable = false;
+        _tagTouched = true;
+        RefreshAutoValues();
+        RebuildTag();
+        TriggerAutoSequence();
     }
 
     private string? GetDisciplineFromType(string? typeCode)
@@ -342,206 +383,265 @@ public partial class EquipmentEditorViewModel : ObservableObject
         {
             EditLoopNo = string.Empty;
         }
+
+        if (_suppressRebuild)
+        {
+            return;
+        }
+
+        _tagTouched = true;
+        RefreshAutoValues();
+        RebuildTag();
     }
 
     partial void OnEditPbsNodeIdChanged(Guid? value)
     {
-        if (!IsPrefixAuto)
+        if (_hasUnitCodeSegment)
+        {
+            var oldSuppress = _suppressRebuild;
+            _suppressRebuild = true;
+            try
+            {
+                TagPrefix = value is Guid id && _unitCodeByPbsNodeId.TryGetValue(id, out var code)
+                    ? code
+                    : string.Empty;
+            }
+            finally
+            {
+                _suppressRebuild = oldSuppress;
+            }
+        }
+
+        if (_suppressRebuild)
         {
             return;
         }
 
-        if (value is Guid id && _unitCodeByPbsNodeId.TryGetValue(id, out var code))
-        {
-            TagPrefix = code;
-        }
+        _tagTouched = true;
+        RefreshAutoValues();
+        RebuildTag();
+        TriggerAutoSequence();
     }
 
     partial void OnTagPrefixChanged(string value)
     {
-        // 前缀是装置编码时，所属建筑物下拉只显示该装置下的建筑物。
-        PbsOptionsView?.Refresh();
-        if (!_suppressRebuild &&
-            EditPbsNodeId is Guid selectedId &&
-            PbsOptionsView is not null &&
-            PbsOptionsView.Cast<PbsNodeOption>().All(x => x.Id != selectedId))
+        if (_suppressRebuild)
         {
-            EditPbsNodeId = null;
+            return;
         }
 
+        _tagTouched = true;
+        RefreshAutoValues();
         RebuildTag();
     }
 
-    /// <summary>
-    /// 位号前缀对应某个装置编码时，只保留该装置下的建筑物；
-    /// 手工前缀或没有装置映射时不过滤，历史值占位项始终保留。
-    /// </summary>
-    private bool FilterPbsOptions(object item)
+    private string AreaCode =>
+        EditPbsNodeId is Guid id && _areaCodeByPbsNodeId.TryGetValue(id, out var code)
+            ? code
+            : string.Empty;
+
+    private void RefreshAutoValues()
     {
-        if (item is not PbsNodeOption option || option.Id is not Guid id)
+        foreach (var row in TagSegments)
         {
-            return true;
-        }
+            var value = row.Source switch
+            {
+                NumberingFields.UnitCode => TagPrefix,
+                NumberingFields.EquipmentTypeCode => EditTypeCode ?? string.Empty,
+                NumberingFields.Discipline => EditDiscipline,
+                NumberingFields.Area => AreaCode,
+                NumberingFields.FixedText => row.Segment.FixedText ?? string.Empty,
+                _ => row.DisplayValue
+            };
 
-        if (string.IsNullOrWhiteSpace(TagPrefix) ||
-            _unitCodeByPbsNodeId.Count == 0 ||
-            !_unitCodeByPbsNodeId.Values.Contains(TagPrefix, StringComparer.OrdinalIgnoreCase))
-        {
-            return true;
+            row.DisplayValue = value;
         }
-
-        return !_unitCodeByPbsNodeId.TryGetValue(id, out var unitCode) ||
-               string.Equals(unitCode, TagPrefix, StringComparison.OrdinalIgnoreCase);
     }
 
-    partial void OnTagTypePartChanged(string value) => RebuildTag();
+    private string? ResolveSegmentValue(NumberingSegmentDto segment)
+    {
+        var row = TagSegments.FirstOrDefault(x => ReferenceEquals(x.Segment, segment));
+        return row is null
+            ? null
+            : row.IsEditable
+                ? row.Value
+                : row.DisplayValue;
+    }
 
-    partial void OnTagSequenceChanged(string value) => RebuildTag();
+    private string ComposeTag()
+    {
+        RefreshAutoValues();
+        return EquipmentTagFormat.Compose(_segments, ResolveSegmentValue);
+    }
 
-    partial void OnTagSuffixChanged(string value) => RebuildTag();
+    private string? ExpectedSegmentValue(NumberingSegmentDto segment) => segment.Source switch
+    {
+        NumberingFields.UnitCode => TagPrefix,
+        NumberingFields.EquipmentTypeCode => EditTypeCode,
+        NumberingFields.Discipline => EditDiscipline,
+        NumberingFields.Area => AreaCode,
+        NumberingFields.FixedText => segment.FixedText,
+        _ => null
+    };
 
-    /// <summary>按项目编号规定拼装位号；字段不足定义长度时原样保留，超出时截断。</summary>
     private void RebuildTag()
     {
-        if (_suppressRebuild || !_useComposedTag || _rule is null)
+        if (_suppressRebuild || !_useComposedTag)
         {
             return;
         }
 
-        // 编辑已有设备时优先沿用位号里的类型段，避免类型编码改名后旧位号被重拼改写。
-        var typePart = IsTypeAuto
-            ? _tagTypePart ?? EditTypeCode ?? string.Empty
-            : TagTypePart;
-        if (string.IsNullOrEmpty(TagPrefix) && string.IsNullOrEmpty(typePart) &&
-            string.IsNullOrEmpty(TagSequence) && string.IsNullOrEmpty(TagSuffix))
+        var composed = ComposeTag();
+        if (_isNewOrCopy || _tagTouched)
         {
-            EditTagNo = string.Empty;
-            return;
+            EditTagNo = composed;
         }
-
-        EditTagNo =
-            EquipmentTagFormat.Fit(TagPrefix, _rule.PrefixLength) +
-            _rule.PrefixSeparator +
-            EquipmentTagFormat.Fit(typePart, _rule.TypeLength) +
-            _rule.TypeSeparator +
-            EquipmentTagFormat.Fit(TagSequence, _rule.SequenceLength) +
-            EquipmentTagFormat.Fit(TagSuffix, _rule.SuffixLength);
     }
 
-    /// <summary>
-    /// 把已有位号按编号规定拆回前缀、类型、顺序号、后缀，供编辑时继续按规则拼装。
-    /// 历史位号不符合当前规定时返回 false，由调用方保留原值。
-    /// </summary>
-    private bool TryFillTagParts(string tagNo)
+    /// <summary>把已有位号按当前规则拆回各段；不符合规则时返回 false，由调用方保留原值。</summary>
+    private bool TryFillSegments(string tagNo)
     {
-        if (_rule is null || string.IsNullOrWhiteSpace(tagNo))
+        if (_segments.Count == 0)
         {
             return false;
         }
 
-        var rest = tagNo.Trim();
-        _tagTypePart = null;
-
-        // 前缀
-        if (!string.IsNullOrEmpty(_rule.PrefixSeparator))
-        {
-            var index = rest.IndexOf(_rule.PrefixSeparator, StringComparison.Ordinal);
-            if (index <= 0)
-            {
-                return false;
-            }
-
-            TagPrefix = rest[..index].Trim();
-            rest = rest[(index + _rule.PrefixSeparator.Length)..];
-        }
-        else
-        {
-            var length = _rule.PrefixLength;
-            if (length <= 0 || rest.Length < length)
-            {
-                return false;
-            }
-
-            TagPrefix = rest[..length].Trim();
-            rest = rest[length..];
-        }
-
-        // 类型段：自动模式记录位号里的实际类型段（类型编码可能已在管理端改名）；
-        // 手动模式把段内容写入位号类型部分。
-        if (!string.IsNullOrEmpty(_rule.TypeSeparator))
-        {
-            // 类型编码本身可能包含分隔符（如 SW-ACC）：优先按已知类型编码整体匹配，
-            // 避免被第一个分隔符截断后，把 ACC-0 之类的片段误当成顺序号。
-            var expectedTypeCode = (IsTypeAuto ? EditTypeCode : TagTypePart)?.Trim();
-            string typeSegment;
-            if (!string.IsNullOrEmpty(expectedTypeCode) &&
-                rest.StartsWith(expectedTypeCode + _rule.TypeSeparator, StringComparison.Ordinal))
-            {
-                typeSegment = expectedTypeCode;
-                rest = rest[(expectedTypeCode.Length + _rule.TypeSeparator.Length)..];
-            }
-            else
-            {
-                // 类型编码已在管理端改名等情况下，退回最后一个分隔符切分。
-                var index = rest.LastIndexOf(_rule.TypeSeparator, StringComparison.Ordinal);
-                if (index < 0)
-                {
-                    return false;
-                }
-
-                typeSegment = rest[..index].Trim();
-                rest = rest[(index + _rule.TypeSeparator.Length)..];
-            }
-
-            if (IsTypeAuto)
-            {
-                _tagTypePart = typeSegment.Length == 0 ? null : typeSegment;
-            }
-            else
-            {
-                TagTypePart = typeSegment;
-            }
-        }
-        else
-        {
-            var length = _rule.TypeLength;
-            if (length <= 0 || rest.Length < length)
-            {
-                return false;
-            }
-
-            var typeSegment = rest[..length].Trim();
-            if (IsTypeAuto)
-            {
-                _tagTypePart = typeSegment.Length == 0 ? null : typeSegment;
-            }
-            else
-            {
-                TagTypePart = typeSegment;
-            }
-
-            rest = rest[length..];
-        }
-
-        // 顺序号 + 后缀
-        var sequenceLength = _rule.SequenceLength;
-        if (sequenceLength <= 0)
+        RefreshAutoValues();
+        var result = EquipmentTagFormat.Parse(tagNo, _segments, ExpectedSegmentValue);
+        if (!result.IsValid)
         {
             return false;
         }
 
-        if (rest.Length < sequenceLength)
+        for (var i = 0; i < TagSegments.Count && i < result.Values.Count; i++)
         {
-            // 拼装时 Fit 不会补零，实际顺序号可能短于定义长度；
-            // 剩余整段作为顺序号，避免整条位号被判定为不符合规则而清空字段。
-            TagSequence = rest.Trim();
-            TagSuffix = string.Empty;
-            return TagSequence.Length > 0;
+            var row = TagSegments[i];
+            var value = result.Values[i] ?? string.Empty;
+            if (row.IsEditable)
+            {
+                row.Value = value;
+            }
+            else
+            {
+                row.DisplayValue = value;
+            }
         }
 
-        TagSequence = rest[..sequenceLength].Trim();
-        TagSuffix = rest[sequenceLength..].Trim();
+        _tagTouched = false;
         return true;
+    }
+
+    internal void OnSegmentValueChanged(EquipmentTagSegmentRowViewModel row)
+    {
+        if (_suppressRebuild)
+        {
+            return;
+        }
+
+        if (row.IsSequence && !_suppressSequenceEdit)
+        {
+            _sequenceManuallyEdited = true;
+        }
+
+        _tagTouched = true;
+        RebuildTag();
+
+        if (!row.IsSequence)
+        {
+            TriggerAutoSequence();
+        }
+    }
+
+    /// <summary>人工点击「自动」：重新按当前前缀/后缀取下一号。</summary>
+    [RelayCommand]
+    private void AutoSequence()
+    {
+        _sequenceManuallyEdited = false;
+
+        if (string.IsNullOrWhiteSpace(EditTypeCode))
+        {
+            AutoSequenceStatus = "请先选择设备类型";
+            return;
+        }
+        if (_nextSequenceAsync is null || TagSegments.All(x => !x.IsSequence))
+        {
+            AutoSequenceStatus = "当前编号规定不支持自动取号";
+            return;
+        }
+
+        AutoSequenceStatus = "正在取号…";
+        TriggerAutoSequence();
+    }
+
+    private void TriggerAutoSequence()
+    {
+        if (!_isNewOrCopy || _nextSequenceAsync is null || _sequenceManuallyEdited)
+        {
+            return;
+        }
+
+        var sequenceRow = TagSegments.FirstOrDefault(x => x.IsSequence);
+        if (sequenceRow is null || sequenceRow.Length <= 0)
+        {
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(EditTypeCode))
+        {
+            return;
+        }
+
+        RefreshAutoValues();
+        if (!EquipmentTagFormat.TrySplitAroundSequence(
+                _segments,
+                ResolveSegmentValue,
+                out var prefix,
+                out var suffix))
+        {
+            return;
+        }
+
+        var version = ++_sequenceRequestVersion;
+        _ = FetchSequenceAsync(version, sequenceRow, prefix, suffix);
+    }
+
+    private async Task FetchSequenceAsync(
+        int version,
+        EquipmentTagSegmentRowViewModel sequenceRow,
+        string prefix,
+        string suffix)
+    {
+        try
+        {
+            var sequence = await _nextSequenceAsync!(
+                prefix,
+                suffix,
+                sequenceRow.Length,
+                CancellationToken.None);
+
+            if (sequence is null ||
+                version != _sequenceRequestVersion ||
+                _sequenceManuallyEdited)
+            {
+                return;
+            }
+
+            _suppressSequenceEdit = true;
+            try
+            {
+                sequenceRow.Value = sequence;
+            }
+            finally
+            {
+                _suppressSequenceEdit = false;
+            }
+
+            AutoSequenceStatus = $"已取号 {sequence}";
+        }
+        catch
+        {
+            // 自动取号失败不阻断录入；用户可点「自动」重试。
+            AutoSequenceStatus = "取号失败，可手动填写顺序号";
+        }
     }
 
     public bool TryBuild(out EquipmentUpsertRequest? result, out string? error)
@@ -549,19 +649,39 @@ public partial class EquipmentEditorViewModel : ObservableObject
         result = null;
         error = null;
 
-        if (_useComposedTag && string.IsNullOrWhiteSpace(TagSequence))
+        if (_useComposedTag)
         {
-            error = "请填写顺序号";
-            return false;
+            if (_isNewOrCopy || _tagTouched)
+            {
+                if (_segments.Any(x => x.Source == NumberingFields.EquipmentTypeCode) &&
+                    string.IsNullOrWhiteSpace(EditTypeCode))
+                {
+                    error = "请选择设备类型";
+                    return false;
+                }
+
+                var composed = ComposeTag();
+                EditTagNo = composed;
+
+                var sequenceRow = TagSegments.FirstOrDefault(x => x.IsSequence);
+                if (sequenceRow is not null && string.IsNullOrWhiteSpace(sequenceRow.Value))
+                {
+                    error = "请填写顺序号";
+                    return false;
+                }
+
+                var tagError = EquipmentTagFormat.Validate(composed, _segments, ExpectedSegmentValue);
+                if (tagError is not null)
+                {
+                    error = tagError;
+                    return false;
+                }
+            }
         }
-        if (string.IsNullOrWhiteSpace(EditTagNo) || string.IsNullOrWhiteSpace(EditName))
+
+        if (string.IsNullOrWhiteSpace(EditTagNo))
         {
-            error = "设备位号和名称不能为空";
-            return false;
-        }
-        if (_requiresBuilding && EditPbsNodeId is null)
-        {
-            error = "请选择所属建筑物";
+            error = "设备位号不能为空";
             return false;
         }
 

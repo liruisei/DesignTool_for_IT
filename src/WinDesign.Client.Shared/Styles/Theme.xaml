@@ -385,6 +385,34 @@
         </Style.Triggers>
     </Style>
 
+    <!-- 密码框「眼睛」按钮：矢量图形，不依赖系统图标字体 -->
+    <Style x:Key="PasswordEyeButton" TargetType="Button" BasedOn="{StaticResource ToolButton}">
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="{TemplateBinding Background}" CornerRadius="3">
+                        <Viewbox Width="18" Height="18" Stretch="Uniform">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M2.4,12 C4.8,7.4 8.1,5.2 12,5.2 C15.9,5.2 19.2,7.4 21.6,12 C19.2,16.6 15.9,18.8 12,18.8 C8.1,18.8 4.8,16.6 2.4,12 Z"
+                                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
+                                      StrokeLineJoin="Round" Fill="Transparent" />
+                                <Ellipse Canvas.Left="8.8" Canvas.Top="8.8"
+                                         Width="6.4" Height="6.4"
+                                         Fill="{TemplateBinding Foreground}" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
     <Style TargetType="Menu">
         <Setter Property="FontFamily" Value="Microsoft YaHei UI" />
         <Setter Property="FontSize" Value="12.5" />

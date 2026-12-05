@@ -1,4 +1,5 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WinDesign.Client.Services;
@@ -9,10 +10,63 @@ using WinDesign.Contracts.Projects;
 
 namespace WinDesign.AdminClient.ViewModels;
 
+/// <summary>编号规定中的一行段配置。</summary>
+public partial class NumberingSegmentRow : ObservableObject
+{
+    public NumberingSegmentRow(
+        Guid id,
+        string source,
+        string separator,
+        int length,
+        string? fixedText)
+    {
+        Id = id;
+        this.source = source;
+        this.separator = separator;
+        this.length = length;
+        this.fixedText = fixedText;
+    }
+
+    public Guid Id { get; }
+
+    public IReadOnlyList<NumberingFieldOption> SourceOptions => NumberingFields.Options;
+    public IReadOnlyList<string> SeparatorOptions { get; } = new[] { string.Empty, "-" };
+
+    [ObservableProperty]
+    private int position;
+
+    [ObservableProperty]
+    private string source = NumberingFields.Manual;
+
+    [ObservableProperty]
+    private string separator = string.Empty;
+
+    [ObservableProperty]
+    private int length = 4;
+
+    [ObservableProperty]
+    private string? fixedText;
+
+    public bool IsFixedText =>
+        string.Equals(Source, NumberingFields.FixedText, StringComparison.Ordinal);
+
+    public bool IsUnitCode =>
+        string.Equals(Source, NumberingFields.UnitCode, StringComparison.Ordinal);
+
+    /// <summary>装置编号长度由项目数据决定，不可手改。</summary>
+    public bool IsLengthEditable => !IsUnitCode;
+
+    partial void OnSourceChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsFixedText));
+        OnPropertyChanged(nameof(IsUnitCode));
+        OnPropertyChanged(nameof(IsLengthEditable));
+    }
+}
+
 /// <summary>
-/// 项目级设备位号编号规定：先选择项目，再定义位号使用哪些字段及每段长度。
-/// 下拉选项表示字段名（如「装置编号」「设备类型编码」），不是具体数据值；
-/// 留空表示该段允许后续手动输入。前缀为装置编号时长度由数据决定，不可编辑。
+/// 项目级设备位号编号规定：先选择项目，再配置有序段。
+/// 段来源、长度、段后分隔符、固定文本都在这里维护；顺序号/后缀的具体值由设计端输入。
 /// </summary>
 public partial class NumberingRuleViewModel : ViewModelBase
 {
@@ -21,67 +75,22 @@ public partial class NumberingRuleViewModel : ViewModelBase
     private int _unitCodeMaxLength = EquipmentTagFormat.DefaultPrefixLength;
 
     public ObservableCollection<ProjectDto> Projects { get; } = new();
-
-    public IReadOnlyList<CodeNameOption> PrefixFieldOptions { get; } = new[]
-    {
-        new CodeNameOption(string.Empty, "（空 / 手动输入）"),
-        new CodeNameOption(NumberingFields.UnitCode, "装置编号")
-    };
-
-    public IReadOnlyList<CodeNameOption> EquipmentTypeFieldOptions { get; } = new[]
-    {
-        new CodeNameOption(string.Empty, "（空 / 手动输入）"),
-        new CodeNameOption(NumberingFields.EquipmentTypeCode, "设备类型编码")
-    };
-
-    public IReadOnlyList<string> SeparatorOptions { get; } = new[] { string.Empty, "-" };
+    public ObservableCollection<NumberingSegmentRow> SegmentRows { get; } = new();
 
     [ObservableProperty]
     private ProjectDto? selectedProject;
 
     [ObservableProperty]
-    private string prefixField = string.Empty;
-
-    [ObservableProperty]
-    private string prefixSeparator = string.Empty;
-
-    [ObservableProperty]
-    private int prefixLength = EquipmentTagFormat.DefaultPrefixLength;
-
-    [ObservableProperty]
-    private string equipmentTypeField = string.Empty;
-
-    [ObservableProperty]
-    private string typeSeparator = string.Empty;
-
-    [ObservableProperty]
-    private int typeLength = EquipmentTagFormat.DefaultTypeLength;
-
-    [ObservableProperty]
-    private int sequenceLength = EquipmentTagFormat.DefaultSequenceLength;
-
-    [ObservableProperty]
-    private string suffix = string.Empty;
-
-    [ObservableProperty]
-    private int suffixLength = EquipmentTagFormat.DefaultSuffixLength;
+    private NumberingSegmentRow? selectedSegmentRow;
 
     [ObservableProperty]
     private string? statusMessage;
 
-    /// <summary>装置编号作为前缀时，长度由项目中的装置编号数据决定，不允许修改。</summary>
-    public bool PrefixLengthEditable =>
-        !string.Equals(PrefixField, NumberingFields.UnitCode, StringComparison.Ordinal);
-
-    public string SequenceDisplay => EquipmentTagFormat.SequencePlaceholder(SequenceLength);
-
-    public string Preview => EquipmentTagFormat.Preview(
-        PrefixField, PrefixSeparator, EquipmentTypeField, TypeSeparator,
-        SequenceLength, Suffix, SuffixLength);
+    public string Preview => EquipmentTagFormat.ComposePreview(RowsToDtos());
 
     public string TypeCodeHint =>
-        "每段长度可自定义；前缀选择「装置编号」时长度由项目数据决定（灰色不可改）。" +
-        "选择「空」时该段留给使用者手动输入。";
+        "按行顺序拼装位号；装置编号/设备类型/专业/区域由设计端自动带出，固定文本为常量，" +
+        "手动输入、顺序号、后缀由设计端填写。顺序号按配置位数左补零；最后一段的分隔符忽略。";
 
     public NumberingRuleViewModel(SessionService session)
     {
@@ -126,36 +135,85 @@ public partial class NumberingRuleViewModel : ViewModelBase
         _ = RunAsync(() => LoadRuleAsync(value));
     }
 
-    partial void OnPrefixFieldChanged(string value)
+    [RelayCommand]
+    private void AddSegment()
     {
-        if (string.Equals(value, NumberingFields.UnitCode, StringComparison.Ordinal))
+        if (SegmentRows.Count >= EquipmentTagFormat.MaxSegments)
         {
-            PrefixLength = _unitCodeMaxLength;
+            ErrorMessage = $"最多配置 {EquipmentTagFormat.MaxSegments} 段";
+            return;
         }
 
-        OnPropertyChanged(nameof(PrefixLengthEditable));
+        var row = new NumberingSegmentRow(
+            Guid.Empty,
+            NumberingFields.Manual,
+            "-",
+            EquipmentTagFormat.DefaultPrefixLength,
+            null);
+        Attach(row);
+        SegmentRows.Add(row);
+        UpdatePositions();
+        SelectedSegmentRow = row;
         OnPropertyChanged(nameof(Preview));
     }
 
-    partial void OnPrefixSeparatorChanged(string value) => OnPropertyChanged(nameof(Preview));
-
-    partial void OnPrefixLengthChanged(int value) => OnPropertyChanged(nameof(Preview));
-
-    partial void OnEquipmentTypeFieldChanged(string value) => OnPropertyChanged(nameof(Preview));
-
-    partial void OnTypeSeparatorChanged(string value) => OnPropertyChanged(nameof(Preview));
-
-    partial void OnTypeLengthChanged(int value) => OnPropertyChanged(nameof(Preview));
-
-    partial void OnSequenceLengthChanged(int value)
+    [RelayCommand]
+    private void RemoveSegment()
     {
-        OnPropertyChanged(nameof(SequenceDisplay));
+        if (SelectedSegmentRow is not { } row)
+        {
+            return;
+        }
+
+        var index = SegmentRows.IndexOf(row);
+        Detach(row);
+        SegmentRows.Remove(row);
+        UpdatePositions();
+        SelectedSegmentRow = SegmentRows.Count == 0
+            ? null
+            : SegmentRows[Math.Min(index, SegmentRows.Count - 1)];
         OnPropertyChanged(nameof(Preview));
     }
 
-    partial void OnSuffixChanged(string value) => OnPropertyChanged(nameof(Preview));
+    [RelayCommand]
+    private void MoveSegmentUp()
+    {
+        if (SelectedSegmentRow is not { } row)
+        {
+            return;
+        }
 
-    partial void OnSuffixLengthChanged(int value) => OnPropertyChanged(nameof(Preview));
+        var index = SegmentRows.IndexOf(row);
+        if (index <= 0)
+        {
+            return;
+        }
+
+        SegmentRows.Move(index, index - 1);
+        UpdatePositions();
+        SelectedSegmentRow = row;
+        OnPropertyChanged(nameof(Preview));
+    }
+
+    [RelayCommand]
+    private void MoveSegmentDown()
+    {
+        if (SelectedSegmentRow is not { } row)
+        {
+            return;
+        }
+
+        var index = SegmentRows.IndexOf(row);
+        if (index < 0 || index >= SegmentRows.Count - 1)
+        {
+            return;
+        }
+
+        SegmentRows.Move(index, index + 1);
+        UpdatePositions();
+        SelectedSegmentRow = row;
+        OnPropertyChanged(nameof(Preview));
+    }
 
     [RelayCommand]
     private Task Save() => RunAsync(async () =>
@@ -163,30 +221,23 @@ public partial class NumberingRuleViewModel : ViewModelBase
         var project = SelectedProject
             ?? throw new ApiException("请先选择项目");
 
-        if (PrefixLength < 1 || TypeLength < 1)
+        var segments = RowsToDtos();
+        var error = EquipmentTagFormat.ValidateRule(segments);
+        if (error is not null)
         {
-            throw new ApiException("前缀/设备类型字段长度必须大于 0");
-        }
-        if (SequenceLength is < 1 or > 12)
-        {
-            throw new ApiException("顺序号长度必须在 1 到 12 之间");
-        }
-        if (SuffixLength is < 0 or > 16)
-        {
-            throw new ApiException("后缀长度必须在 0 到 16 之间");
+            throw new ApiException(error);
         }
 
-        var saved = await _session.Api.SaveNumberingRuleAsync(project.Id, new UpsertNumberingRuleRequest(
-            PrefixField,
-            PrefixSeparator,
-            PrefixLength,
-            EquipmentTypeField,
-            TypeSeparator,
-            TypeLength,
-            SequenceLength,
-            Suffix.Trim(),
-            SuffixLength));
+        var request = new UpsertNumberingRuleRequest(
+            segments.Select(segment => new UpsertNumberingSegmentRequest(
+                segment.Id == Guid.Empty ? null : segment.Id,
+                segment.SortOrder,
+                segment.Source,
+                segment.Separator,
+                segment.Length,
+                segment.FixedText)).ToList());
 
+        var saved = await _session.Api.SaveNumberingRuleAsync(project.Id, request);
         ApplyRule(saved);
         StatusMessage = $"已保存项目「{project.Code}」的编号规定";
     });
@@ -202,17 +253,84 @@ public partial class NumberingRuleViewModel : ViewModelBase
 
     private void ApplyRule(NumberingRuleDto rule)
     {
-        PrefixField = rule.PrefixField;
-        PrefixSeparator = rule.PrefixSeparator;
-        PrefixLength = string.Equals(rule.PrefixField, NumberingFields.UnitCode, StringComparison.Ordinal)
-            ? _unitCodeMaxLength
-            : rule.PrefixLength;
-        EquipmentTypeField = rule.EquipmentTypeField;
-        TypeSeparator = rule.TypeSeparator;
-        TypeLength = rule.TypeLength;
-        SequenceLength = rule.SequenceLength;
-        Suffix = rule.Suffix;
-        SuffixLength = rule.SuffixLength;
+        foreach (var row in SegmentRows)
+        {
+            Detach(row);
+        }
+        SegmentRows.Clear();
+
+        var segments = rule.Segments.Count == 0
+            ? EquipmentTagFormat.CreateDefaultSegments()
+            : rule.Segments.OrderBy(x => x.SortOrder).ToList();
+
+        foreach (var segment in segments)
+        {
+            var row = new NumberingSegmentRow(
+                segment.Id,
+                segment.Source,
+                segment.Separator,
+                segment.Length,
+                segment.FixedText);
+            if (row.IsUnitCode)
+            {
+                row.Length = _unitCodeMaxLength;
+            }
+
+            Attach(row);
+            SegmentRows.Add(row);
+        }
+
+        UpdatePositions();
+        SelectedSegmentRow = SegmentRows.FirstOrDefault();
+        OnPropertyChanged(nameof(Preview));
+    }
+
+    private List<NumberingSegmentDto> RowsToDtos()
+    {
+        var rows = SegmentRows.ToList();
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].IsUnitCode)
+            {
+                rows[i].Length = _unitCodeMaxLength;
+            }
+        }
+
+        return rows
+            .Select((row, index) => new NumberingSegmentDto(
+                row.Id,
+                index + 1,
+                row.Source,
+                row.Separator,
+                row.Length,
+                row.IsFixedText ? row.FixedText?.Trim() : null))
+            .ToList();
+    }
+
+    private void Attach(NumberingSegmentRow row) =>
+        row.PropertyChanged += OnSegmentRowChanged;
+
+    private void Detach(NumberingSegmentRow row) =>
+        row.PropertyChanged -= OnSegmentRowChanged;
+
+    private void OnSegmentRowChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is NumberingSegmentRow row &&
+            e.PropertyName == nameof(NumberingSegmentRow.Source) &&
+            row.IsUnitCode)
+        {
+            row.Length = _unitCodeMaxLength;
+        }
+
+        OnPropertyChanged(nameof(Preview));
+    }
+
+    private void UpdatePositions()
+    {
+        for (var i = 0; i < SegmentRows.Count; i++)
+        {
+            SegmentRows[i].Position = i + 1;
+        }
     }
 
     /// <summary>装置编号字段长度取项目 PBS 范围内装置编号的最大长度。</summary>
@@ -259,15 +377,13 @@ public partial class NumberingRuleViewModel : ViewModelBase
 
     private void ClearRule()
     {
-        PrefixField = string.Empty;
-        PrefixSeparator = string.Empty;
-        PrefixLength = EquipmentTagFormat.DefaultPrefixLength;
-        EquipmentTypeField = string.Empty;
-        TypeSeparator = string.Empty;
-        TypeLength = EquipmentTagFormat.DefaultTypeLength;
-        SequenceLength = EquipmentTagFormat.DefaultSequenceLength;
-        Suffix = string.Empty;
-        SuffixLength = EquipmentTagFormat.DefaultSuffixLength;
+        foreach (var row in SegmentRows)
+        {
+            Detach(row);
+        }
+        SegmentRows.Clear();
+        SelectedSegmentRow = null;
         StatusMessage = null;
+        OnPropertyChanged(nameof(Preview));
     }
 }

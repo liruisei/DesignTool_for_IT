@@ -21,6 +21,9 @@
         <DataTemplate DataType="{x:Type vm:DictionaryViewModel}">
             <views:DictionaryView />
         </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SpecTemplateViewModel}">
+            <views:SpecTemplateView />
+        </DataTemplate>
         <DataTemplate DataType="{x:Type vm:UserManagementViewModel}">
             <views:UserManagementView />
         </DataTemplate>
@@ -29,6 +32,9 @@
         </DataTemplate>
         <DataTemplate DataType="{x:Type vm:SwitchLibraryViewModel}">
             <views:SwitchLibraryView />
+        </DataTemplate>
+        <DataTemplate DataType="{x:Type vm:OptionDictionaryViewModel}">
+            <views:OptionDictionaryView />
         </DataTemplate>
         <DataTemplate DataType="{x:Type vm:NumberingRuleViewModel}">
             <views:NumberingRuleView />
@@ -58,7 +64,9 @@
                 <MenuItem Header="项目配置" Command="{Binding OpenProjectConfigCommand}" />
                 <MenuItem Header="PBS管理" Command="{Binding OpenPbsCommand}" />
                 <MenuItem Header="编码定义" Command="{Binding OpenDictionariesCommand}" />
+                <MenuItem Header="字典管理" Command="{Binding OpenOptionDictionariesCommand}" />
                 <MenuItem Header="编号规定" Command="{Binding OpenNumberingRuleCommand}" />
+                <MenuItem Header="规格书模板" Command="{Binding OpenSpecTemplatesCommand}" />
                 <MenuItem Header="设备样本库" Command="{Binding OpenSwitchLibraryCommand}" />
                 <MenuItem Header="用户管理" Command="{Binding OpenUsersCommand}" />
                 <Separator />

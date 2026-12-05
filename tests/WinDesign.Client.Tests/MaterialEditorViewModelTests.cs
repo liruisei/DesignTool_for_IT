@@ -106,5 +106,59 @@ public class MaterialEditorViewModelTests
         Assert.Contains("只读", error);
     }
 
+    [Fact]
+    public void UnitAndMaterial_MustComeFromDictionary_WhenOptionsProvided()
+    {
+        var viewModel = CreateEditor(new MaterialEditorContext(
+            null,
+            new[] { new MaterialEquipmentOption(null, "（未关联设备）") },
+            IsReadOnly: false,
+            UnitOptions: new[] { "个", "米" },
+            MaterialOptions: new[] { "304", "316SS" }));
+        viewModel.EditCode = "MAT-100";
+        viewModel.EditName = "电缆";
+
+        viewModel.EditUnit = "光年";
+        Assert.False(viewModel.TryBuild(out _, out var unitError));
+        Assert.Contains("单位", unitError);
+
+        viewModel.EditUnit = "米";
+        viewModel.EditMaterial = "未知材质";
+        Assert.False(viewModel.TryBuild(out _, out var materialError));
+        Assert.Contains("材质", materialError);
+
+        viewModel.EditMaterial = "316SS";
+        Assert.True(viewModel.TryBuild(out var result, out _));
+        Assert.Equal("米", result!.Unit);
+        Assert.Equal("316SS", result.Material);
+    }
+
+    [Fact]
+    public void ExistingLegacyValues_AreKeptSelectable()
+    {
+        var material = new MaterialItemDto
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = Guid.NewGuid(),
+            Code = "MAT-LEGACY",
+            Name = "历史材料",
+            Material = "旧材质",
+            Unit = "英制",
+            Quantity = 1m
+        };
+        var viewModel = CreateEditor(new MaterialEditorContext(
+            material,
+            new[] { new MaterialEquipmentOption(null, "（未关联设备）") },
+            IsReadOnly: false,
+            UnitOptions: new[] { "个", "米" },
+            MaterialOptions: new[] { "304" }));
+
+        Assert.Contains("英制", viewModel.UnitOptions);
+        Assert.Contains("旧材质", viewModel.MaterialOptions);
+        Assert.True(viewModel.TryBuild(out var result, out var error), error);
+        Assert.Equal("英制", result!.Unit);
+        Assert.Equal("旧材质", result.Material);
+    }
+
     private static MaterialEditorViewModel CreateEditor(MaterialEditorContext context) => new(context);
 }

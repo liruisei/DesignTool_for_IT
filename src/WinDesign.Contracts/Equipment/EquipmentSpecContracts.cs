@@ -13,6 +13,12 @@ public record EquipmentSpecUpsertRequest
     public string SpecCode { get; init; } = string.Empty;
     public string SpecName { get; init; } = string.Empty;
     public IReadOnlyList<SpecParameterDto>? Parameters { get; init; }
+
+    /// <summary>
+    /// 新建时套用的规格书模板。可选：为空表示手工规格书。
+    /// 编辑时忽略——模板绑定与必填快照在创建时固定。
+    /// </summary>
+    public Guid? TemplateId { get; init; }
 }
 
 public sealed record EquipmentSpecDto : EquipmentSpecUpsertRequest
@@ -22,6 +28,10 @@ public sealed record EquipmentSpecDto : EquipmentSpecUpsertRequest
     public string EquipmentTagNo { get; init; } = string.Empty;
     public string EquipmentName { get; init; } = string.Empty;
     public int Version { get; init; }
+    /// <summary>创建时套用的模板编码快照；模板删除后仍可追溯。</summary>
+    public string? TemplateCode { get; init; }
+    /// <summary>创建时模板的必填参数名快照，后续编辑按此校验。</summary>
+    public IReadOnlyList<string> RequiredKeys { get; init; } = Array.Empty<string>();
     /// <summary>旧 ContentJson 无法完整解析时的提示；正常数据为 null。</summary>
     public string? ContentWarning { get; init; }
     public DateTime CreatedAt { get; init; }

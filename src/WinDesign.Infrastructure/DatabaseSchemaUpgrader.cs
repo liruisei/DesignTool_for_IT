@@ -1,5 +1,7 @@
-using System.Data.Common;
+﻿using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
+using WinDesign.Contracts.Numbering;
+using WinDesign.Domain.Entities;
 
 namespace WinDesign.Infrastructure;
 
@@ -37,9 +39,145 @@ public static class DatabaseSchemaUpgrader
         await EnsureColumnAsync(db, "SequenceLength", 4, ct);
         await EnsureColumnAsync(db, "SuffixLength", 1, ct);
 
+        // 旧列补齐后，把旧的固定四段规则迁移成有序段（幂等）。
+        await MigrateNumberingRuleSegmentsAsync(db, ct);
+
         // 设备样本改为「专业 + 设备类型」后新增的两列；旧库补空列，数据由 Seeder 回填。
         await EnsureSwitchModelColumnAsync(db, "Discipline", ct);
         await EnsureSwitchModelColumnAsync(db, "TypeCode", ct);
+
+        // 规格书的模板绑定与必填快照；旧库只补空列，历史规格书保持“手工规格书”语义。
+        var uuidType = db.Database.IsNpgsql() ? "uuid NULL" : "TEXT NULL";
+        await EnsureEquipmentSpecColumnAsync(db, "TemplateId", uuidType, ct);
+        await EnsureEquipmentSpecColumnAsync(db, "TemplateCode", "TEXT NULL", ct);
+        await EnsureEquipmentSpecColumnAsync(db, "RequiredKeysJson", "TEXT NULL", ct);
+
+        // 规格书参数引用通用选项字典；旧库补空列后由 Seeder 迁移现有 OptionsJson。
+        await EnsureTableColumnAsync(db, "spec_parameters", "OptionDictionaryId", uuidType, ct);
+
+        // 模板字段的「允许自定义值」开关；旧模板默认只能选字典值。
+        await EnsureTableColumnAsync(db, "spec_template_parameters", "AllowCustomValue",
+            db.Database.IsNpgsql()
+                ? "boolean NOT NULL DEFAULT false"
+                : "INTEGER NOT NULL DEFAULT 0", ct);
+    }
+
+
+    /// <summary>
+    /// 旧固定四段规则迁移为有序段：每个没有段配置的规则生成前缀/类型/顺序号/后缀四段。
+    /// 旧固定后缀文本不再参与位号，后缀长度保留为每台设备的可输入上限。
+    /// </summary>
+    private static async Task MigrateNumberingRuleSegmentsAsync(
+        WinDesignDbContext db,
+        CancellationToken ct)
+    {
+        var rules = await db.NumberingRules
+            .Include(x => x.Segments)
+            .ToListAsync(ct);
+
+        foreach (var rule in rules.Where(x => x.Segments.Count == 0))
+        {
+            var order = 1;
+
+            if (rule.PrefixLength > 0)
+            {
+                var source = string.Equals(rule.PrefixField, NumberingFields.UnitCode, StringComparison.Ordinal)
+                    ? NumberingFields.UnitCode
+                    : NumberingFields.Manual;
+                db.NumberingRuleSegments.Add(new NumberingRuleSegment
+                {
+                    RuleId = rule.Id,
+                    SortOrder = order++,
+                    Source = source,
+                    Separator = rule.PrefixSeparator,
+                    Length = rule.PrefixLength
+                });
+            }
+
+            if (rule.TypeLength > 0)
+            {
+                var source = string.Equals(
+                        rule.EquipmentTypeField,
+                        NumberingFields.EquipmentTypeCode,
+                        StringComparison.Ordinal)
+                    ? NumberingFields.EquipmentTypeCode
+                    : NumberingFields.Manual;
+                db.NumberingRuleSegments.Add(new NumberingRuleSegment
+                {
+                    RuleId = rule.Id,
+                    SortOrder = order++,
+                    Source = source,
+                    Separator = rule.TypeSeparator,
+                    Length = rule.TypeLength
+                });
+            }
+
+            if (rule.SequenceLength > 0)
+            {
+                db.NumberingRuleSegments.Add(new NumberingRuleSegment
+                {
+                    RuleId = rule.Id,
+                    SortOrder = order++,
+                    Source = NumberingFields.Sequence,
+                    Separator = string.Empty,
+                    Length = rule.SequenceLength
+                });
+            }
+
+            if (rule.SuffixLength > 0)
+            {
+                db.NumberingRuleSegments.Add(new NumberingRuleSegment
+                {
+                    RuleId = rule.Id,
+                    SortOrder = order,
+                    Source = NumberingFields.Suffix,
+                    Separator = string.Empty,
+                    Length = rule.SuffixLength
+                });
+            }
+        }
+
+        if (db.ChangeTracker.HasChanges())
+        {
+            await db.SaveChangesAsync(ct);
+        }
+    }
+
+    private static async Task EnsureTableColumnAsync(
+        WinDesignDbContext db,
+        string table,
+        string column,
+        string sqlType,
+        CancellationToken ct)
+    {
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                $"SELECT \"{column}\" FROM \"{table}\" LIMIT 1", ct);
+        }
+        catch (DbException)
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {sqlType}", ct);
+        }
+    }
+
+    private static async Task EnsureEquipmentSpecColumnAsync(
+        WinDesignDbContext db,
+        string column,
+        string sqlType,
+        CancellationToken ct)
+    {
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                $"SELECT \"{column}\" FROM \"equipment_specs\" LIMIT 1", ct);
+        }
+        catch (DbException)
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                $"ALTER TABLE \"equipment_specs\" ADD COLUMN \"{column}\" {sqlType}", ct);
+        }
     }
 
     private static async Task EnsureSwitchModelColumnAsync(
@@ -140,7 +278,112 @@ public static class DatabaseSchemaUpgrader
         );
 
         CREATE UNIQUE INDEX IF NOT EXISTS "IX_numbering_rules_ProjectId"
-            ON "numbering_rules" ("ProjectId")
+            ON "numbering_rules" ("ProjectId");
+
+        CREATE TABLE IF NOT EXISTS "numbering_rule_segments" (
+            "Id" TEXT NOT NULL CONSTRAINT "PK_numbering_rule_segments" PRIMARY KEY,
+            "RuleId" TEXT NOT NULL,
+            "SortOrder" INTEGER NOT NULL,
+            "Source" TEXT NOT NULL,
+            "Separator" TEXT NOT NULL,
+            "Length" INTEGER NOT NULL,
+            "FixedText" TEXT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL,
+            CONSTRAINT "FK_numbering_rule_segments_numbering_rules_RuleId" FOREIGN KEY ("RuleId")
+                REFERENCES "numbering_rules" ("Id") ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS "IX_numbering_rule_segments_RuleId_SortOrder"
+            ON "numbering_rule_segments" ("RuleId", "SortOrder");
+
+        CREATE TABLE IF NOT EXISTS "spec_parameters" (
+            "Id" TEXT NOT NULL CONSTRAINT "PK_spec_parameters" PRIMARY KEY,
+            "Code" TEXT NOT NULL,
+            "Name" TEXT NOT NULL,
+            "ValueType" TEXT NOT NULL,
+            "Unit" TEXT NULL,
+            "OptionsJson" TEXT NULL,
+            "DefaultValue" TEXT NULL,
+            "Description" TEXT NULL,
+            "SortOrder" INTEGER NOT NULL,
+            "IsActive" INTEGER NOT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_spec_parameters_Code"
+            ON "spec_parameters" ("Code");
+
+        CREATE TABLE IF NOT EXISTS "spec_templates" (
+            "Id" TEXT NOT NULL CONSTRAINT "PK_spec_templates" PRIMARY KEY,
+            "Code" TEXT NOT NULL,
+            "Name" TEXT NOT NULL,
+            "Discipline" TEXT NULL,
+            "EquipmentTypeCode" TEXT NULL,
+            "Version" INTEGER NOT NULL,
+            "IsActive" INTEGER NOT NULL,
+            "Description" TEXT NULL,
+            "SortOrder" INTEGER NOT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_spec_templates_Code"
+            ON "spec_templates" ("Code");
+
+        CREATE TABLE IF NOT EXISTS "spec_template_parameters" (
+            "Id" TEXT NOT NULL CONSTRAINT "PK_spec_template_parameters" PRIMARY KEY,
+            "TemplateId" TEXT NOT NULL,
+            "ParameterId" TEXT NOT NULL,
+            "IsRequired" INTEGER NOT NULL,
+            "AllowCustomValue" INTEGER NOT NULL,
+            "DefaultValueOverride" TEXT NULL,
+            "SortOrder" INTEGER NOT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL,
+            CONSTRAINT "FK_spec_template_parameters_spec_templates_TemplateId" FOREIGN KEY ("TemplateId")
+                REFERENCES "spec_templates" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_spec_template_parameters_spec_parameters_ParameterId" FOREIGN KEY ("ParameterId")
+                REFERENCES "spec_parameters" ("Id") ON DELETE RESTRICT
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_spec_template_parameters_TemplateId_ParameterId"
+            ON "spec_template_parameters" ("TemplateId", "ParameterId");
+        CREATE INDEX IF NOT EXISTS "IX_spec_template_parameters_ParameterId"
+            ON "spec_template_parameters" ("ParameterId");
+
+        CREATE TABLE IF NOT EXISTS "option_dictionaries" (
+            "Id" TEXT NOT NULL CONSTRAINT "PK_option_dictionaries" PRIMARY KEY,
+            "Code" TEXT NOT NULL,
+            "Name" TEXT NOT NULL,
+            "Description" TEXT NULL,
+            "IsSystem" INTEGER NOT NULL,
+            "IsActive" INTEGER NOT NULL,
+            "SortOrder" INTEGER NOT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_option_dictionaries_Code"
+            ON "option_dictionaries" ("Code");
+
+        CREATE TABLE IF NOT EXISTS "option_dictionary_items" (
+            "Id" TEXT NOT NULL CONSTRAINT "PK_option_dictionary_items" PRIMARY KEY,
+            "DictionaryId" TEXT NOT NULL,
+            "Value" TEXT NOT NULL,
+            "SortOrder" INTEGER NOT NULL,
+            "CreatedAt" TEXT NOT NULL,
+            "UpdatedAt" TEXT NOT NULL,
+            CONSTRAINT "FK_option_dictionary_items_option_dictionaries_DictionaryId"
+                FOREIGN KEY ("DictionaryId") REFERENCES "option_dictionaries" ("Id")
+                ON DELETE CASCADE
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_option_dictionary_items_DictionaryId_Value"
+            ON "option_dictionary_items" ("DictionaryId", "Value");
+        CREATE INDEX IF NOT EXISTS "IX_option_dictionary_items_DictionaryId"
+            ON "option_dictionary_items" ("DictionaryId")
         """;
 
     private const string PostgresScript = """
@@ -205,6 +448,111 @@ public static class DatabaseSchemaUpgrader
         );
 
         CREATE UNIQUE INDEX IF NOT EXISTS "IX_numbering_rules_ProjectId"
-            ON "numbering_rules" ("ProjectId")
+            ON "numbering_rules" ("ProjectId");
+
+        CREATE TABLE IF NOT EXISTS "numbering_rule_segments" (
+            "Id" uuid NOT NULL CONSTRAINT "PK_numbering_rule_segments" PRIMARY KEY,
+            "RuleId" uuid NOT NULL,
+            "SortOrder" integer NOT NULL,
+            "Source" text NOT NULL,
+            "Separator" text NOT NULL,
+            "Length" integer NOT NULL,
+            "FixedText" text NULL,
+            "CreatedAt" timestamp with time zone NOT NULL,
+            "UpdatedAt" timestamp with time zone NOT NULL,
+            CONSTRAINT "FK_numbering_rule_segments_numbering_rules_RuleId" FOREIGN KEY ("RuleId")
+                REFERENCES "numbering_rules" ("Id") ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS "IX_numbering_rule_segments_RuleId_SortOrder"
+            ON "numbering_rule_segments" ("RuleId", "SortOrder");
+
+        CREATE TABLE IF NOT EXISTS "spec_parameters" (
+            "Id" uuid NOT NULL CONSTRAINT "PK_spec_parameters" PRIMARY KEY,
+            "Code" text NOT NULL,
+            "Name" text NOT NULL,
+            "ValueType" text NOT NULL,
+            "Unit" text NULL,
+            "OptionsJson" text NULL,
+            "DefaultValue" text NULL,
+            "Description" text NULL,
+            "SortOrder" integer NOT NULL,
+            "IsActive" boolean NOT NULL,
+            "CreatedAt" timestamp with time zone NOT NULL,
+            "UpdatedAt" timestamp with time zone NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_spec_parameters_Code"
+            ON "spec_parameters" ("Code");
+
+        CREATE TABLE IF NOT EXISTS "spec_templates" (
+            "Id" uuid NOT NULL CONSTRAINT "PK_spec_templates" PRIMARY KEY,
+            "Code" text NOT NULL,
+            "Name" text NOT NULL,
+            "Discipline" text NULL,
+            "EquipmentTypeCode" text NULL,
+            "Version" integer NOT NULL,
+            "IsActive" boolean NOT NULL,
+            "Description" text NULL,
+            "SortOrder" integer NOT NULL,
+            "CreatedAt" timestamp with time zone NOT NULL,
+            "UpdatedAt" timestamp with time zone NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_spec_templates_Code"
+            ON "spec_templates" ("Code");
+
+        CREATE TABLE IF NOT EXISTS "spec_template_parameters" (
+            "Id" uuid NOT NULL CONSTRAINT "PK_spec_template_parameters" PRIMARY KEY,
+            "TemplateId" uuid NOT NULL,
+            "ParameterId" uuid NOT NULL,
+            "IsRequired" boolean NOT NULL,
+            "AllowCustomValue" boolean NOT NULL,
+            "DefaultValueOverride" text NULL,
+            "SortOrder" integer NOT NULL,
+            "CreatedAt" timestamp with time zone NOT NULL,
+            "UpdatedAt" timestamp with time zone NOT NULL,
+            CONSTRAINT "FK_spec_template_parameters_spec_templates_TemplateId" FOREIGN KEY ("TemplateId")
+                REFERENCES "spec_templates" ("Id") ON DELETE CASCADE,
+            CONSTRAINT "FK_spec_template_parameters_spec_parameters_ParameterId" FOREIGN KEY ("ParameterId")
+                REFERENCES "spec_parameters" ("Id") ON DELETE RESTRICT
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_spec_template_parameters_TemplateId_ParameterId"
+            ON "spec_template_parameters" ("TemplateId", "ParameterId");
+        CREATE INDEX IF NOT EXISTS "IX_spec_template_parameters_ParameterId"
+            ON "spec_template_parameters" ("ParameterId");
+
+        CREATE TABLE IF NOT EXISTS "option_dictionaries" (
+            "Id" uuid NOT NULL CONSTRAINT "PK_option_dictionaries" PRIMARY KEY,
+            "Code" text NOT NULL,
+            "Name" text NOT NULL,
+            "Description" text NULL,
+            "IsSystem" boolean NOT NULL,
+            "IsActive" boolean NOT NULL,
+            "SortOrder" integer NOT NULL,
+            "CreatedAt" timestamp with time zone NOT NULL,
+            "UpdatedAt" timestamp with time zone NOT NULL
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_option_dictionaries_Code"
+            ON "option_dictionaries" ("Code");
+
+        CREATE TABLE IF NOT EXISTS "option_dictionary_items" (
+            "Id" uuid NOT NULL CONSTRAINT "PK_option_dictionary_items" PRIMARY KEY,
+            "DictionaryId" uuid NOT NULL,
+            "Value" text NOT NULL,
+            "SortOrder" integer NOT NULL,
+            "CreatedAt" timestamp with time zone NOT NULL,
+            "UpdatedAt" timestamp with time zone NOT NULL,
+            CONSTRAINT "FK_option_dictionary_items_option_dictionaries_DictionaryId"
+                FOREIGN KEY ("DictionaryId") REFERENCES "option_dictionaries" ("Id")
+                ON DELETE CASCADE
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS "IX_option_dictionary_items_DictionaryId_Value"
+            ON "option_dictionary_items" ("DictionaryId", "Value");
+        CREATE INDEX IF NOT EXISTS "IX_option_dictionary_items_DictionaryId"
+            ON "option_dictionary_items" ("DictionaryId")
         """;
 }

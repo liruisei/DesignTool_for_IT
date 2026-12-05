@@ -11,3 +11,5 @@ publish/
 TestResults/
 
 *_wpftmp.csproj
+
+dist/

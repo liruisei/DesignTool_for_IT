@@ -80,10 +80,24 @@ public partial class MainViewModel : ObservableObject
         });
         system.Children.Add(new ExplorerNode
         {
+            Key = "option-dictionaries",
+            Title = "字典管理",
+            Glyph = "☷",
+            Open = OpenOptionDictionaries
+        });
+        system.Children.Add(new ExplorerNode
+        {
             Key = "numbering",
             Title = "编号规定",
             Glyph = "№",
             Open = OpenNumberingRule
+        });
+        system.Children.Add(new ExplorerNode
+        {
+            Key = "spec-templates",
+            Title = "规格书模板",
+            Glyph = "▦",
+            Open = OpenSpecTemplates
         });
         system.Children.Add(new ExplorerNode
         {
@@ -123,8 +137,16 @@ public partial class MainViewModel : ObservableObject
         OpenDocument("dictionaries", "编码定义", () => new DictionaryViewModel(_session));
 
     [RelayCommand]
+    private void OpenOptionDictionaries() =>
+        OpenDocument("option-dictionaries", "字典管理", () => new OptionDictionaryViewModel(_session));
+
+    [RelayCommand]
     private void OpenNumberingRule() =>
         OpenDocument("numbering", "编号规定", () => new NumberingRuleViewModel(_session));
+
+    [RelayCommand]
+    private void OpenSpecTemplates() =>
+        OpenDocument("spec-templates", "规格书模板", () => new SpecTemplateViewModel(_session));
 
     [RelayCommand]
     private void OpenUsers() =>

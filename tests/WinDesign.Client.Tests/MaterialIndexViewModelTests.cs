@@ -2,6 +2,7 @@ using WinDesign.Client.Services;
 using WinDesign.Client.ViewModels;
 using WinDesign.Contracts.Equipment;
 using WinDesign.Contracts.Materials;
+using WinDesign.Contracts.OptionDictionaries;
 using WinDesign.DesignClient.ViewModels;
 
 namespace WinDesign.Client.Tests;
@@ -42,6 +43,46 @@ public class MaterialIndexViewModelTests
         Assert.Null(dialogs.LastContext!.Material);
         Assert.Single(api.Materials);
         Assert.Equal("MAT-NEW", api.Materials[0].Code);
+    }
+
+    [Fact]
+    public async Task NewMaterial_PassesDictionaryOptionsToEditor()
+    {
+        var api = new FakeApiClient();
+        AddEquipment(api);
+        api.OptionDictionaries.Add(new OptionDictionaryDto
+        {
+            Id = Guid.NewGuid(),
+            Code = "MATERIAL_ITEM.UNIT",
+            Name = "材料单位",
+            IsActive = true,
+            Items = new[]
+            {
+                new OptionDictionaryItemDto { Id = Guid.NewGuid(), Value = "个", SortOrder = 0 },
+                new OptionDictionaryItemDto { Id = Guid.NewGuid(), Value = "米", SortOrder = 1 }
+            }
+        });
+        api.OptionDictionaries.Add(new OptionDictionaryDto
+        {
+            Id = Guid.NewGuid(),
+            Code = "MATERIAL_ITEM.MATERIAL",
+            Name = "材料材质",
+            IsActive = true,
+            Items = new[]
+            {
+                new OptionDictionaryItemDto { Id = Guid.NewGuid(), Value = "304", SortOrder = 0 },
+                new OptionDictionaryItemDto { Id = Guid.NewGuid(), Value = "316SS", SortOrder = 1 }
+            }
+        });
+
+        var dialogs = new FakeMaterialDialogService();
+        var viewModel = CreateViewModel(api, dialogs);
+        await viewModel.RefreshAsync();
+
+        await viewModel.NewMaterialCommand.ExecuteAsync(null);
+
+        Assert.Equal(new[] { "个", "米" }, dialogs.LastContext!.UnitOptions);
+        Assert.Equal(new[] { "304", "316SS" }, dialogs.LastContext.MaterialOptions);
     }
 
     [Fact]

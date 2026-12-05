@@ -10,8 +10,8 @@ using WinDesign.Infrastructure;
 namespace WinDesign.Api.Controllers;
 
 /// <summary>
-/// 项目级设备位号编号规定：管理员为每个项目预先定义位号使用哪些字段，
-/// 保证该项目内设备位号口径一致。下拉选项是字段名，而不是具体数据值。
+/// 项目级设备位号编号规定：管理员为每个项目定义由哪些有序段组成，
+/// 设计端按同一份规则拼装/解析位号。
 /// </summary>
 [Route("api")]
 public sealed class NumberingRuleController : ApiControllerBase
@@ -39,15 +39,14 @@ public sealed class NumberingRuleController : ApiControllerBase
         }
 
         var rule = await _db.NumberingRules.AsNoTracking()
+            .Include(x => x.Segments)
             .SingleOrDefaultAsync(x => x.ProjectId == projectId, ct);
 
         return Ok(rule is null
             ? new NumberingRuleDto(
-                Guid.Empty, projectId,
-                string.Empty, string.Empty, EquipmentTagFormat.DefaultPrefixLength,
-                string.Empty, string.Empty, EquipmentTagFormat.DefaultTypeLength,
-                EquipmentTagFormat.DefaultSequenceLength, string.Empty,
-                EquipmentTagFormat.DefaultSuffixLength)
+                Guid.Empty,
+                projectId,
+                EquipmentTagFormat.CreateDefaultSegments())
             : ToDto(rule));
     }
 
@@ -64,75 +63,79 @@ public sealed class NumberingRuleController : ApiControllerBase
             return NotFound(new ApiError("项目不存在"));
         }
 
-        var prefixField = Clean(request.PrefixField);
-        var equipmentTypeField = Clean(request.EquipmentTypeField);
-        var prefixSeparator = Clean(request.PrefixSeparator);
-        var typeSeparator = Clean(request.TypeSeparator);
+        var segments = (request.Segments ?? Array.Empty<UpsertNumberingSegmentRequest>())
+            .Select((segment, index) => new NumberingSegmentDto(
+                segment.Id ?? Guid.Empty,
+                index + 1,
+                Clean(segment.Source),
+                Clean(segment.Separator),
+                segment.Length,
+                segment.Source == NumberingFields.FixedText
+                    ? Clean(segment.FixedText)
+                    : null))
+            .ToList();
 
-        if (prefixField is not ("" or NumberingFields.UnitCode))
+        var ruleError = EquipmentTagFormat.ValidateRule(segments);
+        if (ruleError is not null)
         {
-            return BadRequest(new ApiError("前缀字段无效"));
-        }
-        if (equipmentTypeField is not ("" or NumberingFields.EquipmentTypeCode))
-        {
-            return BadRequest(new ApiError("设备类型字段无效"));
-        }
-        if (prefixSeparator is not ("" or "-") || typeSeparator is not ("" or "-"))
-        {
-            return BadRequest(new ApiError("分隔符只能是「-」或留空"));
-        }
-        if (request.PrefixLength is < 1 or > EquipmentTagFormat.MaxLength ||
-            request.TypeLength is < 1 or > EquipmentTagFormat.MaxLength)
-        {
-            return BadRequest(new ApiError("前缀/设备类型字段长度必须在 1 到 64 之间"));
-        }
-        if (request.SequenceLength is < 1 or > 12)
-        {
-            return BadRequest(new ApiError("顺序号长度必须在 1 到 12 之间"));
-        }
-        if (request.SuffixLength is < 0 or > 16)
-        {
-            return BadRequest(new ApiError("后缀长度必须在 0 到 16 之间"));
+            return BadRequest(new ApiError(ruleError));
         }
 
         var rule = await _db.NumberingRules
+            .Include(x => x.Segments)
             .SingleOrDefaultAsync(x => x.ProjectId == projectId, ct);
         if (rule is null)
         {
             rule = new NumberingRule { ProjectId = projectId };
             _db.NumberingRules.Add(rule);
         }
+        else
+        {
+            _db.NumberingRuleSegments.RemoveRange(rule.Segments);
+            rule.Segments.Clear();
+        }
 
-        rule.PrefixField = prefixField;
-        rule.PrefixSeparator = prefixSeparator;
-        rule.PrefixLength = request.PrefixLength;
-        rule.EquipmentTypeField = equipmentTypeField;
-        rule.TypeSeparator = typeSeparator;
-        rule.TypeLength = request.TypeLength;
-        rule.SequenceLength = request.SequenceLength;
-        rule.Suffix = Clean(request.Suffix);
-        rule.SuffixLength = request.SuffixLength;
+        var order = 1;
+        foreach (var segment in segments)
+        {
+            _db.NumberingRuleSegments.Add(new NumberingRuleSegment
+            {
+                RuleId = rule.Id,
+                SortOrder = order++,
+                Source = segment.Source,
+                Separator = segment.Separator,
+                Length = segment.Length,
+                FixedText = segment.Source == NumberingFields.FixedText
+                    ? segment.FixedText
+                    : null
+            });
+        }
+
         rule.UpdatedAt = DateTime.UtcNow;
 
         _db.AddAudit(CurrentUserId, CurrentUserName, "Update", "NumberingRule",
             rule.Id.ToString(), "项目编号规定 " + projectId);
         await _db.SaveChangesAsync(ct);
 
-        return Ok(ToDto(rule));
+        var saved = await _db.NumberingRules.AsNoTracking()
+            .Include(x => x.Segments)
+            .SingleAsync(x => x.Id == rule.Id, ct);
+        return Ok(ToDto(saved));
     }
 
     private static NumberingRuleDto ToDto(NumberingRule rule) => new(
         rule.Id,
         rule.ProjectId,
-        rule.PrefixField,
-        rule.PrefixSeparator,
-        rule.PrefixLength,
-        rule.EquipmentTypeField,
-        rule.TypeSeparator,
-        rule.TypeLength,
-        rule.SequenceLength,
-        rule.Suffix,
-        rule.SuffixLength);
+        rule.Segments
+            .OrderBy(x => x.SortOrder)
+            .Select(x => new NumberingSegmentDto(
+                x.Id,
+                x.SortOrder,
+                x.Source,
+                x.Separator,
+                x.Length,
+                x.FixedText))
+            .ToList());
 
     private static string Clean(string? value) =>
         string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();

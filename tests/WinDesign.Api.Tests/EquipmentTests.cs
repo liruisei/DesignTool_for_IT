@@ -95,6 +95,35 @@ public class EquipmentTests : ApiTestBase
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task Equipment_WithEmptyName_CreatesWithTagOnly()
+    {
+        await LoginAsync();
+        var project = await GetDemoProjectAsync();
+        var root = await GetRootAsync();
+        var tagNo = UniqueTag();
+
+        var response = await Client.PostAsJsonAsync($"/api/projects/{project.Id}/equipments", new
+        {
+            pbsNodeId = root.Id,
+            tagNo,
+            name = "",
+            discipline = "Instrument"
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var created = await response.Content.ReadFromJsonAsync<EquipmentDto>();
+        try
+        {
+            Assert.Equal(tagNo, created!.TagNo);
+            Assert.Equal(string.Empty, created.Name);
+        }
+        finally
+        {
+            await Client.DeleteAsync($"/api/equipments/{created!.Id}");
+        }
+    }
+
     private async Task<PbsNodeDto> GetRootAsync()
     {
         var nodes = await Client.GetFromJsonAsync<List<PbsNodeDto>>($"/api/plants/{PlantId}/pbs");

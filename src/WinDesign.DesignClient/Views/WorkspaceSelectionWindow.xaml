@@ -66,9 +66,10 @@
                                 <StackPanel Margin="4,6">
                                     <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
                                     <TextBlock Style="{StaticResource MutedTextOnSelected}" FontSize="11">
-                                        <Run Text="{Binding Code}" />
+                                        <!-- Run.Text 默认双向绑定，只读 DTO 属性必须显式 OneWay。 -->
+                                        <Run Text="{Binding Code, Mode=OneWay}" />
                                         <Run Text=" · " />
-                                        <Run Text="{Binding Status}" />
+                                        <Run Text="{Binding Status, Mode=OneWay}" />
                                     </TextBlock>
                                 </StackPanel>
                             </DataTemplate>

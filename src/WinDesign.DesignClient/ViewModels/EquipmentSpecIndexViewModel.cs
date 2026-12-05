@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.Input;
 using WinDesign.Client.Services;
 using WinDesign.Client.ViewModels;
 using WinDesign.Contracts.Equipment;
+using WinDesign.Contracts.SpecTemplates;
 
 namespace WinDesign.DesignClient.ViewModels;
 
@@ -19,6 +20,7 @@ public partial class EquipmentSpecIndexViewModel : ViewModelBase
     private readonly ProjectContext _context;
     private readonly IEquipmentSpecDialogService _dialogs;
     private List<EquipmentDto> _equipment = new();
+    private IReadOnlyList<SpecTemplateDto> _templates = Array.Empty<SpecTemplateDto>();
     private bool _equipmentLoaded;
 
     public ObservableCollection<EquipmentSpecDto> Specs { get; } = new();
@@ -69,8 +71,11 @@ public partial class EquipmentSpecIndexViewModel : ViewModelBase
             return;
         }
 
-        // 设备与规格书各自独立加载：设备接口失败时，规格书列表仍应可用。
-        await Task.WhenAll(LoadEquipmentAsync(project.Id), LoadSpecsAsync(project.Id));
+        // 设备、规格书与模板各自独立加载：设备接口失败时，规格书列表仍应可用。
+        await Task.WhenAll(
+            LoadEquipmentAsync(project.Id),
+            LoadSpecsAsync(project.Id),
+            LoadTemplatesAsync());
     });
 
     [RelayCommand]
@@ -104,7 +109,8 @@ public partial class EquipmentSpecIndexViewModel : ViewModelBase
             null,
             BuildEditorEquipmentOptions(),
             IsReadOnly: false,
-            DefaultEquipmentId: FilterEquipment?.Id);
+            DefaultEquipmentId: FilterEquipment?.Id,
+            Templates: _templates);
         var result = _dialogs.EditSpec(context);
         if (result is null)
         {
@@ -136,7 +142,8 @@ public partial class EquipmentSpecIndexViewModel : ViewModelBase
         var context = new EquipmentSpecEditorContext(
             selected,
             BuildEditorEquipmentOptions(),
-            IsReadOnly: IsReadOnly);
+            IsReadOnly: IsReadOnly,
+            Templates: _templates);
         var result = _dialogs.EditSpec(context);
         if (result is null)
         {
@@ -241,14 +248,32 @@ public partial class EquipmentSpecIndexViewModel : ViewModelBase
 
     private IReadOnlyList<EquipmentSpecEquipmentOption> BuildEditorEquipmentOptions() =>
         _equipment
-            .Select(x => new EquipmentSpecEquipmentOption(x.Id, x.TagNo + "  " + x.Name))
+            .Select(x => new EquipmentSpecEquipmentOption(
+                x.Id,
+                x.TagNo + "  " + x.Name,
+                x.Discipline,
+                x.TypeCode))
             .ToList();
+
+    /// <summary>模板是新建规格书的辅助数据；接口失败时仍允许手工录入参数。</summary>
+    private async Task LoadTemplatesAsync()
+    {
+        try
+        {
+            _templates = await _session.Api.GetSpecTemplatesAsync(activeOnly: true);
+        }
+        catch (ApiException)
+        {
+            _templates = Array.Empty<SpecTemplateDto>();
+        }
+    }
 
     private void Clear()
     {
         Specs.Clear();
         EquipmentFilterOptions.Clear();
         _equipment = new List<EquipmentDto>();
+        _templates = Array.Empty<SpecTemplateDto>();
         _equipmentLoaded = false;
         SelectedSpec = null;
         FilterEquipment = null;
@@ -261,6 +286,7 @@ public partial class EquipmentSpecIndexViewModel : ViewModelBase
     {
         SpecCode = result.SpecCode,
         SpecName = result.SpecName,
-        Parameters = result.Parameters
+        Parameters = result.Parameters,
+        TemplateId = result.TemplateId
     };
 }

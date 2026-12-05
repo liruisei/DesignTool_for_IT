@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using WinDesign.Api.Common;
 using WinDesign.Contracts.Common;
 using WinDesign.Contracts.Materials;
+using WinDesign.Contracts.OptionDictionaries;
 using WinDesign.Contracts.Permissions;
 using WinDesign.Domain.Entities;
 using WinDesign.Infrastructure;
@@ -115,6 +116,10 @@ public sealed class MaterialsController : ApiControllerBase
         {
             return invalid;
         }
+        if (await ValidateDictionaryValuesAsync(request, null, ct) is ActionResult invalidDictionary)
+        {
+            return invalidDictionary;
+        }
 
         var material = new MaterialItem
         {
@@ -166,6 +171,10 @@ public sealed class MaterialsController : ApiControllerBase
         if (await ValidateRequestAsync(project, request, id, ct) is ActionResult invalid)
         {
             return invalid;
+        }
+        if (await ValidateDictionaryValuesAsync(request, material, ct) is ActionResult invalidDictionary)
+        {
+            return invalidDictionary;
         }
 
         material.EquipmentId = request.EquipmentId;
@@ -264,6 +273,48 @@ public sealed class MaterialsController : ApiControllerBase
         if (duplicate)
         {
             return Conflict(new ApiError("该项目下材料编码已存在"));
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 单位/材质必须来自系统字典。编辑时若沿用历史值（字典里可能没有）则放行，
+    /// 避免历史自由文本因字典收紧而无法保存。
+    /// </summary>
+    private async Task<ActionResult?> ValidateDictionaryValuesAsync(
+        MaterialItemUpsertRequest request,
+        MaterialItem? existing,
+        CancellationToken ct)
+    {
+        var unit = string.IsNullOrWhiteSpace(request.Unit) ? "个" : request.Unit.Trim();
+        var material = Clean(request.Material);
+
+        var unitValues = await OptionDictionarySync.GetValuesAsync(
+            _db, OptionDictionaryCodes.MaterialUnit, ct);
+        if (unitValues.Count > 0)
+        {
+            var unchanged = existing is not null &&
+                            string.Equals(existing.Unit, unit, StringComparison.OrdinalIgnoreCase);
+            if (!unchanged && !unitValues.Contains(unit, StringComparer.OrdinalIgnoreCase))
+            {
+                return BadRequest(new ApiError(
+                    $"单位「{unit}」不在字典中，请先在「字典管理」维护材料单位。"));
+            }
+        }
+
+        var materialValues = await OptionDictionarySync.GetValuesAsync(
+            _db, OptionDictionaryCodes.MaterialMaterial, ct);
+        if (materialValues.Count > 0 && material is not null)
+        {
+            var unchanged = existing is not null &&
+                            string.Equals(existing.Material, material, StringComparison.OrdinalIgnoreCase);
+            if (!unchanged &&
+                !materialValues.Contains(material, StringComparer.OrdinalIgnoreCase))
+            {
+                return BadRequest(new ApiError(
+                    $"材质「{material}」不在字典中，请先在「字典管理」维护材料材质。"));
+            }
         }
 
         return null;
