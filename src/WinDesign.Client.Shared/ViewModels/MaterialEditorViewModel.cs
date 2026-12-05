@@ -11,7 +11,9 @@ public sealed record MaterialEquipmentOption(Guid? Id, string Display);
 public sealed record MaterialEditorContext(
     MaterialItemDto? Material,
     IReadOnlyList<MaterialEquipmentOption> EquipmentOptions,
-    bool IsReadOnly);
+    bool IsReadOnly,
+    IReadOnlyList<string>? UnitOptions = null,
+    IReadOnlyList<string>? MaterialOptions = null);
 
 public sealed record MaterialEditResult(
     Guid? EquipmentId,
@@ -28,6 +30,12 @@ public partial class MaterialEditorViewModel : ObservableObject
     private readonly MaterialItemDto? _material;
 
     public ObservableCollection<MaterialEquipmentOption> EquipmentOptions { get; } = new();
+
+    /// <summary>材料单位字典值（来自「字典管理」）。</summary>
+    public ObservableCollection<string> UnitOptions { get; } = new();
+
+    /// <summary>材料材质字典值；包含空串以允许不填材质。</summary>
+    public ObservableCollection<string> MaterialOptions { get; } = new();
 
     [ObservableProperty]
     private string title = "新建材料/附件";
@@ -63,6 +71,11 @@ public partial class MaterialEditorViewModel : ObservableObject
 
     public bool IsEditable => !IsReadOnly;
 
+    public bool HasUnitOptions => UnitOptions.Count > 0;
+    public bool HasNoUnitOptions => !HasUnitOptions;
+    public bool HasMaterialOptions => MaterialOptions.Count > 0;
+    public bool HasNoMaterialOptions => !HasMaterialOptions;
+
     public MaterialEditorViewModel(MaterialEditorContext context)
     {
         _material = context.Material;
@@ -72,10 +85,34 @@ public partial class MaterialEditorViewModel : ObservableObject
         {
             EquipmentOptions.Add(option);
         }
+        foreach (var unit in context.UnitOptions ?? Array.Empty<string>())
+        {
+            if (!UnitOptions.Contains(unit, StringComparer.OrdinalIgnoreCase))
+            {
+                UnitOptions.Add(unit);
+            }
+        }
+        foreach (var material in context.MaterialOptions ?? Array.Empty<string>())
+        {
+            if (!MaterialOptions.Contains(material, StringComparer.OrdinalIgnoreCase))
+            {
+                MaterialOptions.Add(material);
+            }
+        }
+        if (MaterialOptions.Count > 0 &&
+            !MaterialOptions.Contains(string.Empty, StringComparer.OrdinalIgnoreCase))
+        {
+            MaterialOptions.Insert(0, string.Empty);
+        }
 
         if (_material is null)
         {
             SelectedEquipmentId = null;
+            // 默认单位优先用字典首项；字典不可用时保留「个」。
+            if (UnitOptions.Count > 0 && !UnitOptions.Contains(EditUnit))
+            {
+                EditUnit = UnitOptions[0];
+            }
             return;
         }
 
@@ -88,6 +125,18 @@ public partial class MaterialEditorViewModel : ObservableObject
         EditUnit = _material.Unit;
         EditQuantity = _material.Quantity.ToString("0.####", CultureInfo.InvariantCulture);
         EditRemark = _material.Remark ?? string.Empty;
+
+        // 历史自由文本不在字典中时也保留为可选项，避免打开即被清空。
+        if (UnitOptions.Count > 0 && !UnitOptions.Contains(EditUnit, StringComparer.OrdinalIgnoreCase))
+        {
+            UnitOptions.Add(EditUnit);
+        }
+        if (MaterialOptions.Count > 1 &&
+            !string.IsNullOrWhiteSpace(EditMaterial) &&
+            !MaterialOptions.Contains(EditMaterial, StringComparer.OrdinalIgnoreCase))
+        {
+            MaterialOptions.Add(EditMaterial);
+        }
     }
 
     public bool TryBuild(out MaterialEditResult? result, out string? error)
@@ -120,13 +169,30 @@ public partial class MaterialEditorViewModel : ObservableObject
             return false;
         }
 
+        var unit = string.IsNullOrWhiteSpace(EditUnit) ? "个" : EditUnit.Trim();
+        if (UnitOptions.Count > 0 &&
+            !UnitOptions.Contains(unit, StringComparer.OrdinalIgnoreCase))
+        {
+            error = "单位必须来自「字典管理」中的材料单位";
+            return false;
+        }
+
+        var material = NullIfEmpty(EditMaterial);
+        if (MaterialOptions.Count > 0 &&
+            material is not null &&
+            !MaterialOptions.Contains(material, StringComparer.OrdinalIgnoreCase))
+        {
+            error = "材质必须来自「字典管理」中的材料材质";
+            return false;
+        }
+
         result = new MaterialEditResult(
             SelectedEquipmentId,
             code,
             name,
             NullIfEmpty(EditSpec),
-            NullIfEmpty(EditMaterial),
-            string.IsNullOrWhiteSpace(EditUnit) ? "个" : EditUnit.Trim(),
+            material,
+            unit,
             quantity,
             NullIfEmpty(EditRemark));
         return true;

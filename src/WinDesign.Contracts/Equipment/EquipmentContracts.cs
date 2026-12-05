@@ -1,4 +1,4 @@
-namespace WinDesign.Contracts.Equipment;
+﻿namespace WinDesign.Contracts.Equipment;
 
 public record EquipmentUpsertRequest
 {
@@ -44,3 +44,6 @@ public sealed record EquipmentDto : EquipmentUpsertRequest
     public string? PbsPath { get; init; }
     public DateTime CreatedAt { get; init; }
 }
+
+/// <summary>服务端建议的下一个顺序号（已按规则位数补零）。</summary>
+public sealed record NextSequenceDto(string Sequence);

@@ -97,11 +97,12 @@
                     <PasswordBox x:Name="PasswordInput" Height="38" />
                     <TextBox x:Name="PasswordVisible" Height="38" Visibility="Collapsed" />
 
-                    <Button x:Name="PasswordEyeButton" Grid.Column="1" Content="&#xE052;"
-                            FontFamily="Segoe MDL2 Assets" FontSize="15"
-                            Style="{StaticResource ToolButton}" Width="34" Height="38"
+                    <Button x:Name="PasswordEyeButton" Grid.Column="1"
+                            Style="{StaticResource PasswordEyeButton}" Width="34" Height="38"
                             Margin="6,0,0,0" Foreground="{StaticResource TextSecondaryBrush}"
-                            Click="OnTogglePasswordVisibility" ToolTip="显示密码" />
+                            MouseEnter="OnPasswordEyeMouseEnter"
+                            MouseLeave="OnPasswordEyeMouseLeave"
+                            ToolTip="悬停显示密码" />
                 </Grid>
 
                 <TextBlock Text="{Binding ErrorMessage}" Foreground="{StaticResource DangerBrush}"

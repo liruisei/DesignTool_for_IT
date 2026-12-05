@@ -13,6 +13,7 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
@@ -21,6 +22,9 @@
                 <TextBlock Text="{Binding Title}" Style="{StaticResource SectionTitle}" />
                 <TextBlock Text="规格书参数按「参数名 → 参数值」维护，保存时统一写入版本化 JSON 内容。"
                            Style="{StaticResource MutedText}" Margin="0,6,0,0" />
+                <TextBlock Text="{Binding TemplateInfoText}" Style="{StaticResource MutedText}"
+                           Margin="0,4,0,0" TextWrapping="Wrap"
+                           Visibility="{Binding TemplateInfoText, Converter={StaticResource StringToVis}}" />
             </StackPanel>
 
             <TextBlock Grid.Row="1" Margin="0,8,0,0" Foreground="{StaticResource WarningBrush}"
@@ -57,7 +61,31 @@
                 </StackPanel>
             </Grid>
 
-            <Grid Grid.Row="3" Margin="0,16,0,0">
+            <!-- 新建时先选模板：精确匹配排在最前，仅专业/通用模板作为后备。 -->
+            <Grid Grid.Row="3" Margin="0,12,0,0"
+                  Visibility="{Binding IsTemplatePickerVisible, Converter={StaticResource BoolToVis}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="规格书模板" Style="{StaticResource FieldLabel}" Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding TemplateOptions}"
+                              SelectedItem="{Binding SelectedTemplate}"
+                              DisplayMemberPath="Display" />
+                    <TextBlock Text="{Binding TemplateHint}" Style="{StaticResource MutedText}"
+                               Margin="0,4,0,0" TextWrapping="Wrap"
+                               Visibility="{Binding TemplateHint, Converter={StaticResource StringToVis}}" />
+                    <TextBlock Text="{Binding AppliedTemplateText}" Foreground="{StaticResource SuccessBrush}"
+                               Margin="0,4,0,0" TextWrapping="Wrap"
+                               Visibility="{Binding AppliedTemplateText, Converter={StaticResource StringToVis}}" />
+                </StackPanel>
+                <Button Grid.Column="1" Content="应用模板" Command="{Binding ApplyTemplateCommand}"
+                        Style="{StaticResource SecondaryButton}" VerticalAlignment="Bottom"
+                        Margin="10,0,0,0" Padding="12,6" />
+            </Grid>
+
+            <Grid Grid.Row="4" Margin="0,16,0,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
@@ -82,13 +110,37 @@
                     <DataGrid.Columns>
                         <DataGridTextColumn Header="参数名" Width="280"
                                             Binding="{Binding Key, UpdateSourceTrigger=PropertyChanged}" />
-                        <DataGridTextColumn Header="参数值" Width="*"
-                                            Binding="{Binding Value, UpdateSourceTrigger=PropertyChanged}" />
+                        <DataGridTemplateColumn Header="参数值" Width="*">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <Grid IsEnabled="{Binding DataContext.IsEditable, RelativeSource={RelativeSource AncestorType=Window}}">
+                                        <ComboBox ItemsSource="{Binding Options}"
+                                                  Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                  IsEditable="{Binding AllowCustomValue}"
+                                                  Visibility="{Binding HasOptions, Converter={StaticResource BoolToVis}}"
+                                                  ToolTip="{Binding Hint}"
+                                                  BorderThickness="0" Background="Transparent" />
+                                        <TextBox Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                 Visibility="{Binding HasNoOptions, Converter={StaticResource BoolToVis}}"
+                                                 ToolTip="{Binding Hint}"
+                                                 BorderThickness="0" Background="Transparent" Padding="2,1" />
+                                    </Grid>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Header="要求" Width="90" IsReadOnly="True">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding RequirementText}" ToolTip="{Binding Hint}"
+                                               VerticalAlignment="Center" Foreground="{StaticResource DangerBrush}" />
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>
 
-            <Grid Grid.Row="4" Margin="0,14,0,0">
+            <Grid Grid.Row="5" Margin="0,14,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />

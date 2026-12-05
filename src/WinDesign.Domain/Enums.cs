@@ -14,6 +14,18 @@ public enum Discipline
     IT = 2
 }
 
+/// <summary>
+/// 规格书参数值类型。存储为字符串；除 Option 外都只是编辑提示，
+/// 设计端填值不强制按类型解析（量程等参数常写成 "0~1.6MPa" 这样的文本）。
+/// </summary>
+public enum SpecParameterValueType
+{
+    Text = 0,
+    Number = 1,
+    Boolean = 2,
+    Option = 3
+}
+
 public enum PbsNodeType
 {
     Root = 0,

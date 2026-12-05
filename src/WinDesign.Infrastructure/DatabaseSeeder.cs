@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using WinDesign.Contracts.Dictionaries;
+using WinDesign.Contracts.OptionDictionaries;
 using WinDesign.Contracts.Permissions;
+using WinDesign.Contracts.SpecTemplates;
 using WinDesign.Domain;
 using WinDesign.Domain.Entities;
 
@@ -640,6 +642,239 @@ public static class DatabaseSeeder
         db.SwitchModels.AddRange(added);
         await db.SaveChangesAsync(ct);
     }
+
+    /// <summary>
+    /// 演示用规格书参数库与模板（幂等）：仅在参数库为空时写入，已有数据不覆盖。
+    /// 模板只定义参数编排，不绑定具体设备。
+    /// </summary>
+    public static async Task EnsureSpecTemplateCatalogAsync(
+        WinDesignDbContext db,
+        CancellationToken ct = default)
+    {
+        if (await db.SpecParameters.AnyAsync(ct))
+        {
+            return;
+        }
+
+        var range = new SpecParameter
+        {
+            Code = "P_RANGE",
+            Name = "量程",
+            ValueType = SpecParameterValueType.Number,
+            Unit = "MPa",
+            DefaultValue = "0~1.6",
+            Description = "测量范围，按工况填写上下限。",
+            SortOrder = 10
+        };
+        var output = new SpecParameter
+        {
+            Code = "P_OUTPUT",
+            Name = "输出信号",
+            ValueType = SpecParameterValueType.Option,
+            OptionsJson = SpecParameterOptions.Serialize(new[] { "4~20mA", "0~10V", "HART" }),
+            DefaultValue = "4~20mA",
+            SortOrder = 20
+        };
+        var accuracy = new SpecParameter
+        {
+            Code = "P_ACCURACY",
+            Name = "精度等级",
+            ValueType = SpecParameterValueType.Option,
+            OptionsJson = SpecParameterOptions.Serialize(new[] { "0.1", "0.2", "0.5", "1.0" }),
+            DefaultValue = "0.5",
+            SortOrder = 30
+        };
+        var material = new SpecParameter
+        {
+            Code = "P_MATERIAL",
+            Name = "接液材质",
+            ValueType = SpecParameterValueType.Text,
+            DefaultValue = "304",
+            SortOrder = 40
+        };
+
+        var template = new SpecTemplate
+        {
+            Code = "TPL-INSTRUMENT-GENERAL",
+            Name = "仪表通用规格书",
+            Discipline = Discipline.Instrument,
+            Version = 1,
+            Description = "仪表类设备的通用参数编排；设备类型不限。",
+            SortOrder = 10
+        };
+        template.Parameters.Add(new SpecTemplateParameter
+        {
+            Parameter = range, IsRequired = true, SortOrder = 0
+        });
+        template.Parameters.Add(new SpecTemplateParameter
+        {
+            Parameter = output, IsRequired = true, SortOrder = 1
+        });
+        template.Parameters.Add(new SpecTemplateParameter
+        {
+            Parameter = accuracy, SortOrder = 2
+        });
+        template.Parameters.Add(new SpecTemplateParameter
+        {
+            Parameter = material, SortOrder = 3
+        });
+
+        db.SpecParameters.AddRange(range, output, accuracy, material);
+        db.SpecTemplates.Add(template);
+        db.AuditLogs.Add(new AuditLog
+        {
+            UserName = "system",
+            Action = "Seed",
+            EntityType = "SpecTemplate",
+            EntityId = template.Id.ToString(),
+            Detail = "初始化演示规格书参数库与模板"
+        });
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// 通用选项字典（幂等）：
+    /// 1) 补种材料单位/材质两个系统字典，并把历史自由文本值纳入；
+    /// 2) 把规格书单选参数的 OptionsJson 迁移为「每个参数一份字典」并回填 OptionsJson 投影。
+    /// </summary>
+    public static async Task EnsureOptionDictionariesAsync(
+        WinDesignDbContext db,
+        CancellationToken ct = default)
+    {
+        var unitResult = await EnsureSystemDictionaryAsync(
+            db, OptionDictionaryCodes.MaterialUnit, "材料单位",
+            new[] { "个", "套", "台", "米", "千克", "件", "组", "块" }, 10, ct);
+        var materialResult = await EnsureSystemDictionaryAsync(
+            db, OptionDictionaryCodes.MaterialMaterial, "材料材质",
+            new[] { "304", "304SS", "316", "316SS", "碳钢", "PVC" }, 20, ct);
+
+        // 只有首次创建时才把历史自由文本纳入；之后管理员删掉的值不会被启动再次加回。
+        if (unitResult.Created)
+        {
+            var units = await db.MaterialItems.AsNoTracking()
+                .Select(x => x.Unit)
+                .Distinct()
+                .ToListAsync(ct);
+            AddMissingDictionaryValues(unitResult.Dictionary, units);
+        }
+        if (materialResult.Created)
+        {
+            var materials = await db.MaterialItems.AsNoTracking()
+                .Where(x => x.Material != null && x.Material != "")
+                .Select(x => x.Material!)
+                .Distinct()
+                .ToListAsync(ct);
+            AddMissingDictionaryValues(materialResult.Dictionary, materials);
+        }
+
+        var optionParameters = await db.SpecParameters
+            .Where(x => x.ValueType == SpecParameterValueType.Option)
+            .ToListAsync(ct);
+
+        foreach (var parameter in optionParameters)
+        {
+            var code = OptionDictionaryCodes.ForSpecParameter(parameter.Code);
+            var dictionary = await db.OptionDictionaries
+                .Include(x => x.Items)
+                .FirstOrDefaultAsync(x => x.Code == code, ct);
+
+            if (dictionary is null)
+            {
+                dictionary = new OptionDictionary
+                {
+                    Code = code,
+                    Name = parameter.Name,
+                    SortOrder = parameter.SortOrder
+                };
+                db.OptionDictionaries.Add(dictionary);
+            }
+
+            // 字典为空时，把参数原来的可选值搬进来（首次迁移，或字典被手工清空后的兜底）。
+            if (dictionary.Items.Count == 0)
+            {
+                var order = 0;
+                foreach (var value in SpecParameterOptions.Parse(parameter.OptionsJson))
+                {
+                    dictionary.Items.Add(new OptionDictionaryItem
+                    {
+                        Value = value,
+                        SortOrder = order++
+                    });
+                }
+            }
+
+            parameter.OptionDictionaryId = dictionary.Id;
+            parameter.OptionsJson = DictionaryOptionsJson(dictionary);
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    private static async Task<(OptionDictionary Dictionary, bool Created)> EnsureSystemDictionaryAsync(
+        WinDesignDbContext db,
+        string code,
+        string name,
+        IReadOnlyList<string> defaultValues,
+        int sortOrder,
+        CancellationToken ct)
+    {
+        var dictionary = await db.OptionDictionaries
+            .Include(x => x.Items)
+            .FirstOrDefaultAsync(x => x.Code == code, ct);
+        if (dictionary is not null)
+        {
+            if (!dictionary.IsSystem)
+            {
+                dictionary.IsSystem = true;
+            }
+            return (dictionary, false);
+        }
+
+        dictionary = new OptionDictionary
+        {
+            Code = code,
+            Name = name,
+            IsSystem = true,
+            IsActive = true,
+            SortOrder = sortOrder
+        };
+        AddMissingDictionaryValues(dictionary, defaultValues);
+        db.OptionDictionaries.Add(dictionary);
+        return (dictionary, true);
+    }
+
+    private static void AddMissingDictionaryValues(
+        OptionDictionary dictionary,
+        IEnumerable<string?> values)
+    {
+        var known = dictionary.Items
+            .Select(x => x.Value)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var nextSort = dictionary.Items.Count == 0
+            ? 0
+            : dictionary.Items.Max(x => x.SortOrder) + 1;
+
+        foreach (var raw in values)
+        {
+            var value = (raw ?? string.Empty).Trim();
+            if (value.Length == 0 || !known.Add(value))
+            {
+                continue;
+            }
+
+            dictionary.Items.Add(new OptionDictionaryItem
+            {
+                Value = value,
+                SortOrder = nextSort++
+            });
+        }
+    }
+
+    private static string? DictionaryOptionsJson(OptionDictionary dictionary) =>
+        SpecParameterOptions.Serialize(dictionary.Items
+            .OrderBy(x => x.SortOrder)
+            .ThenBy(x => x.Value, StringComparer.OrdinalIgnoreCase)
+            .Select(x => x.Value));
 
     private static bool IsDesignerDefault(string code)
     {

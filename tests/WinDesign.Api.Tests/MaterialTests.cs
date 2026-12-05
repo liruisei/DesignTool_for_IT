@@ -52,7 +52,8 @@ public class MaterialTests : ApiTestBase
             quantity = 12.5m,
             remark = "integration test"
         });
-        Assert.Equal(HttpStatusCode.OK, create.StatusCode);
+        Assert.True(create.StatusCode == HttpStatusCode.OK,
+            await create.Content.ReadAsStringAsync());
         var created = (await create.Content.ReadFromJsonAsync<MaterialItemDto>())!;
         Assert.Equal(equipment.TagNo, created.EquipmentTagNo);
         Assert.Equal(12.5m, created.Quantity);

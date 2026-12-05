@@ -1,6 +1,7 @@
 using WinDesign.Client.Services;
 using WinDesign.Client.ViewModels;
 using WinDesign.Contracts.Equipment;
+using WinDesign.Contracts.SpecTemplates;
 using WinDesign.DesignClient.ViewModels;
 
 namespace WinDesign.Client.Tests;
@@ -137,7 +138,48 @@ public class EquipmentSpecIndexViewModelTests
         return new EquipmentSpecIndexViewModel(api.CreateSession(roles), context, dialogs);
     }
 
-    private static EquipmentDto AddEquipment(FakeApiClient api, string tagNo = "PT-1001")
+    [Fact]
+    public async Task NewSpec_PassesTemplatesAndEquipmentScopeToEditor()
+    {
+        var api = new FakeApiClient();
+        var equipment = AddEquipment(api, typeCode: "PT");
+        var template = new SpecTemplateDto
+        {
+            Id = Guid.NewGuid(),
+            Code = "TPL-PT",
+            Name = "压力变送器规格书",
+            Discipline = "Instrument",
+            EquipmentTypeCode = "PT",
+            IsActive = true
+        };
+        api.SpecTemplates.Add(template);
+        var dialogs = new FakeSpecDialogService
+        {
+            NextResult = new EquipmentSpecEditResult(
+                equipment.Id, "SPEC-TPL", "模板规格书",
+                new[] { new SpecParameterDto { Key = "量程", Value = "0~1.6" } },
+                template.Id)
+        };
+        var viewModel = CreateViewModel(api, dialogs);
+        await viewModel.RefreshAsync();
+
+        await viewModel.NewSpecCommand.ExecuteAsync(null);
+
+        Assert.NotNull(dialogs.LastContext);
+        var option = Assert.Single(dialogs.LastContext!.EquipmentOptions);
+        Assert.Equal("Instrument", option.Discipline);
+        Assert.Equal("PT", option.TypeCode);
+        Assert.Equal("TPL-PT", Assert.Single(dialogs.LastContext.Templates!).Code);
+
+        // 套用模板的 Id 随创建请求提交，服务端据此写必填快照。
+        Assert.Equal(template.Id, Assert.Single(api.EquipmentSpecs).TemplateId);
+        Assert.Equal("TPL-PT", api.EquipmentSpecs[0].TemplateCode);
+    }
+
+    private static EquipmentDto AddEquipment(
+        FakeApiClient api,
+        string tagNo = "PT-1001",
+        string? typeCode = null)
     {
         var equipment = new EquipmentDto
         {
@@ -146,6 +188,7 @@ public class EquipmentSpecIndexViewModelTests
             ProjectId = api.Project.Id,
             TagNo = tagNo,
             Name = "压力变送器",
+            TypeCode = typeCode,
             Discipline = "Instrument",
             Quantity = 1,
             CreatedAt = DateTime.UtcNow

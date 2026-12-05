@@ -2,8 +2,10 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WinDesign.Api.Common;
+using WinDesign.Api.Services;
 using WinDesign.Contracts.Common;
 using WinDesign.Contracts.Equipment;
+using WinDesign.Contracts.Numbering;
 using WinDesign.Contracts.Permissions;
 using WinDesign.Domain;
 using WinDesign.Domain.Entities;
@@ -20,10 +22,12 @@ namespace WinDesign.Api.Controllers;
 public sealed class EquipmentsController : ApiControllerBase
 {
     private readonly WinDesignDbContext _db;
+    private readonly EquipmentTagRuleValidator _tagValidator;
 
     public EquipmentsController(WinDesignDbContext db)
     {
         _db = db;
+        _tagValidator = new EquipmentTagRuleValidator(db);
     }
 
     [HttpGet("projects/{projectId:guid}/equipments")]
@@ -133,6 +137,92 @@ public sealed class EquipmentsController : ApiControllerBase
         return Ok(ToDto(equipment, CurrentProjectId, pathMap));
     }
 
+    /// <summary>
+    /// 按全厂已有位号建议下一个顺序号：匹配 prefix + 数字 + suffix，取最大值 +1，
+    /// 按 configure 的位数左补零。兼容历史位数不一致的位号。
+    /// </summary>
+    [HttpGet("projects/{projectId:guid}/equipments/next-sequence")]
+    [Authorize(Roles = "Admin,Designer")]
+    [RequirePermission("equipment.create")]
+    public async Task<ActionResult<NextSequenceDto>> GetNextSequence(
+        Guid projectId,
+        [FromQuery] string? prefix,
+        [FromQuery] string? suffix,
+        [FromQuery] int length,
+        CancellationToken ct)
+    {
+        if (EnsureWorkspaceProject(projectId) is ActionResult denied)
+        {
+            return denied;
+        }
+
+        var project = await _db.Projects.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == projectId, ct);
+        if (project is null)
+        {
+            return NotFound(new ApiError("项目不存在"));
+        }
+        if (!await CanAccessProjectAsync(projectId, ct))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiError("没有访问该项目的权限"));
+        }
+
+        if (length is < 1 or > EquipmentTagFormat.MaxSequenceLength)
+        {
+            return BadRequest(new ApiError("顺序号位数必须在 1 到 12 之间"));
+        }
+
+        var prefixPart = (prefix ?? string.Empty).Trim().ToUpperInvariant();
+        var suffixPart = (suffix ?? string.Empty).Trim().ToUpperInvariant();
+        if (prefixPart.Length > EquipmentTagFormat.MaxLength ||
+            suffixPart.Length > EquipmentTagFormat.MaxLength ||
+            prefixPart.Length + length + suffixPart.Length > EquipmentTagFormat.MaxLength)
+        {
+            return BadRequest(new ApiError("位号前缀/后缀过长"));
+        }
+
+        // 工厂设备量可控；在内存中拆段，避免 EndsWith 等在不同数据库上的翻译差异。
+        var tags = await _db.Equipments.AsNoTracking()
+            .Where(x => x.PlantId == project.PlantId)
+            .Select(x => x.TagNo)
+            .ToListAsync(ct);
+
+        long max = 0;
+        foreach (var tag in tags)
+        {
+            if (tag.Length <= prefixPart.Length + suffixPart.Length)
+            {
+                continue;
+            }
+            if (!tag.StartsWith(prefixPart, StringComparison.Ordinal) ||
+                !tag.EndsWith(suffixPart, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var middle = tag.Substring(
+                prefixPart.Length,
+                tag.Length - prefixPart.Length - suffixPart.Length);
+            if (middle.Length > 12 || !middle.All(char.IsDigit))
+            {
+                continue;
+            }
+
+            if (long.TryParse(middle, out var value) && value > max)
+            {
+                max = value;
+            }
+        }
+
+        var next = (max + 1).ToString();
+        if (next.Length > length)
+        {
+            return BadRequest(new ApiError($"该规则下 {length} 位顺序号已用尽"));
+        }
+
+        return Ok(new NextSequenceDto(next.PadLeft(length, '0')));
+    }
+
     [HttpPost("projects/{projectId:guid}/equipments")]
     [Authorize(Roles = "Admin,Designer")]
     [RequirePermission("equipment.create")]
@@ -158,15 +248,16 @@ public sealed class EquipmentsController : ApiControllerBase
         }
 
         // 位号按大写保存并做不区分大小写的唯一性校验，避免复制时大小写变体绕过唯一索引。
+        // 名称允许为空：设计端支持在索引表底部直接录入位号，其余字段稍后补全。
         var tagNo = request.TagNo.Trim().ToUpperInvariant();
-        if (string.IsNullOrWhiteSpace(tagNo) || string.IsNullOrWhiteSpace(request.Name))
+        if (string.IsNullOrWhiteSpace(tagNo))
         {
-            return BadRequest(new ApiError("设备位号和名称不能为空"));
+            return BadRequest(new ApiError("设备位号不能为空"));
         }
         if (await _db.Equipments.AnyAsync(
                 x => x.PlantId == project.PlantId && x.TagNo.ToUpper() == tagNo, ct))
         {
-            return Conflict(new ApiError("该工厂下设备位号已存在"));
+            return Conflict(new ApiError("该工厂下设备位号已存在，请调整顺序号或后缀"));
         }
         if (!Enum.TryParse<Discipline>(request.Discipline, true, out var discipline))
         {
@@ -182,13 +273,26 @@ public sealed class EquipmentsController : ApiControllerBase
             }
         }
 
+        var tagFormatError = await _tagValidator.ValidateAsync(
+            project.Id,
+            project.PlantId,
+            request.PbsNodeId,
+            tagNo,
+            Clean(request.TypeCode),
+            discipline.ToString(),
+            ct);
+        if (tagFormatError is not null)
+        {
+            return BadRequest(new ApiError(tagFormatError));
+        }
+
         var equipment = new Equipment
         {
             PlantId = project.PlantId,
             PbsNodeId = request.PbsNodeId,
             TagNo = tagNo,
             LoopNo = Clean(request.LoopNo),
-            Name = request.Name.Trim(),
+            Name = request.Name?.Trim() ?? string.Empty,
             TypeCode = Clean(request.TypeCode),
             Discipline = discipline,
             Location = Clean(request.Location),
@@ -263,14 +367,14 @@ public sealed class EquipmentsController : ApiControllerBase
 
         // 位号按大写保存并做不区分大小写的唯一性校验。
         var tagNo = request.TagNo.Trim().ToUpperInvariant();
-        if (string.IsNullOrWhiteSpace(tagNo) || string.IsNullOrWhiteSpace(request.Name))
+        if (string.IsNullOrWhiteSpace(tagNo))
         {
-            return BadRequest(new ApiError("设备位号和名称不能为空"));
+            return BadRequest(new ApiError("设备位号不能为空"));
         }
         if (await _db.Equipments.AnyAsync(
                 x => x.PlantId == equipment.PlantId && x.TagNo.ToUpper() == tagNo && x.Id != id, ct))
         {
-            return Conflict(new ApiError("该工厂下设备位号已存在"));
+            return Conflict(new ApiError("该工厂下设备位号已存在，请调整顺序号或后缀"));
         }
         if (!Enum.TryParse<Discipline>(request.Discipline, true, out var discipline))
         {
@@ -286,10 +390,28 @@ public sealed class EquipmentsController : ApiControllerBase
             }
         }
 
+        // 只有位号实际变更时才校验格式；历史未变位号允许继续修改其他字段。
+        if (!string.Equals(equipment.TagNo, tagNo, StringComparison.Ordinal) &&
+            projectId is Guid ruleProjectId)
+        {
+            var tagFormatError = await _tagValidator.ValidateAsync(
+                ruleProjectId,
+                equipment.PlantId,
+                request.PbsNodeId,
+                tagNo,
+                Clean(request.TypeCode),
+                discipline.ToString(),
+                ct);
+            if (tagFormatError is not null)
+            {
+                return BadRequest(new ApiError(tagFormatError));
+            }
+        }
+
         equipment.PbsNodeId = request.PbsNodeId;
         equipment.TagNo = tagNo;
         equipment.LoopNo = Clean(request.LoopNo);
-        equipment.Name = request.Name.Trim();
+        equipment.Name = request.Name?.Trim() ?? string.Empty;
         equipment.TypeCode = Clean(request.TypeCode);
         equipment.Discipline = discipline;
         equipment.Location = Clean(request.Location);

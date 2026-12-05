@@ -1,13 +1,15 @@
-using WinDesign.Contracts.Auth;
+﻿using WinDesign.Contracts.Auth;
 using WinDesign.Contracts.Common;
 using WinDesign.Contracts.Dictionaries;
 using WinDesign.Contracts.Equipment;
 using WinDesign.Contracts.Materials;
 using WinDesign.Contracts.Numbering;
+using WinDesign.Contracts.OptionDictionaries;
 using WinDesign.Contracts.Pbs;
 using WinDesign.Contracts.Permissions;
 using WinDesign.Contracts.Projects;
 using WinDesign.Contracts.Plants;
+using WinDesign.Contracts.SpecTemplates;
 using WinDesign.Contracts.Telecom;
 using WinDesign.Contracts.Users;
 using WinDesign.Contracts.Workspaces;
@@ -78,6 +80,7 @@ public interface IApiClient
     Task<PagedResult<EquipmentDto>> GetEquipmentsAsync(Guid projectId, string? search = null, string? discipline = null, Guid? pbsNodeId = null, int pageSize = 500, CancellationToken ct = default);
     Task<EquipmentDto> GetEquipmentAsync(Guid id, CancellationToken ct = default);
     Task<EquipmentDto> CreateEquipmentAsync(Guid projectId, EquipmentUpsertRequest request, CancellationToken ct = default);
+    Task<NextSequenceDto> GetNextSequenceAsync(Guid projectId, string prefix, string suffix, int length, CancellationToken ct = default);
     Task<EquipmentDto> UpdateEquipmentAsync(Guid id, EquipmentUpsertRequest request, CancellationToken ct = default);
     Task DeleteEquipmentAsync(Guid id, CancellationToken ct = default);
 
@@ -85,6 +88,32 @@ public interface IApiClient
     Task<EquipmentSpecDto> CreateEquipmentSpecAsync(Guid equipmentId, EquipmentSpecUpsertRequest request, CancellationToken ct = default);
     Task<EquipmentSpecDto> UpdateEquipmentSpecAsync(Guid id, EquipmentSpecUpsertRequest request, CancellationToken ct = default);
     Task DeleteEquipmentSpecAsync(Guid id, CancellationToken ct = default);
+
+    // ---------- 通用选项字典 ----------
+    Task<IReadOnlyList<OptionDictionaryDto>> GetOptionDictionariesAsync(
+        bool activeOnly = false, CancellationToken ct = default);
+    Task<OptionDictionaryDto> CreateOptionDictionaryAsync(
+        OptionDictionaryUpsertRequest request, CancellationToken ct = default);
+    Task<OptionDictionaryDto> UpdateOptionDictionaryAsync(
+        Guid id, OptionDictionaryUpsertRequest request, CancellationToken ct = default);
+    Task DeleteOptionDictionaryAsync(Guid id, CancellationToken ct = default);
+
+    // ---------- 规格书参数库与模板（管理端） ----------
+    Task<IReadOnlyList<SpecParameterDefinitionDto>> GetSpecParametersAsync(
+        bool includeInactive = true, string? search = null, CancellationToken ct = default);
+    Task<SpecParameterDefinitionDto> CreateSpecParameterAsync(
+        SpecParameterUpsertRequest request, CancellationToken ct = default);
+    Task<SpecParameterDefinitionDto> UpdateSpecParameterAsync(
+        Guid id, SpecParameterUpsertRequest request, CancellationToken ct = default);
+    Task DeleteSpecParameterAsync(Guid id, CancellationToken ct = default);
+
+    Task<IReadOnlyList<SpecTemplateDto>> GetSpecTemplatesAsync(
+        bool activeOnly = false, CancellationToken ct = default);
+    Task<SpecTemplateDto> CreateSpecTemplateAsync(
+        SpecTemplateUpsertRequest request, CancellationToken ct = default);
+    Task<SpecTemplateDto> UpdateSpecTemplateAsync(
+        Guid id, SpecTemplateUpsertRequest request, CancellationToken ct = default);
+    Task DeleteSpecTemplateAsync(Guid id, CancellationToken ct = default);
 
     Task<PagedResult<MaterialItemDto>> GetMaterialsAsync(Guid projectId, string? search = null, Guid? equipmentId = null, int pageSize = 500, CancellationToken ct = default);
     Task<MaterialItemDto> CreateMaterialAsync(Guid projectId, MaterialItemUpsertRequest request, CancellationToken ct = default);

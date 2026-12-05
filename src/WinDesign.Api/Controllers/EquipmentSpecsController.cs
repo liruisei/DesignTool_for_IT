@@ -111,10 +111,52 @@ public sealed class EquipmentSpecsController : ApiControllerBase
                 new ApiError("只能维护当前项目范围内的设备规格书"));
         }
 
-        if (ValidateRequest(request, out var code, out var name, out var contentJson) is ActionResult invalid)
+        if (ValidateRequest(request, out var code, out var name, out var contentJson,
+                out var parameters) is ActionResult invalid)
         {
             return invalid;
         }
+
+        // 模板可选：套用模板时记录来源并快照必填参数名；
+        // 同时校验模板确实适用于该设备，防止绕过界面选了不匹配的模板。
+        Guid? templateId = null;
+        string? templateCode = null;
+        IReadOnlyList<string> requiredKeys = Array.Empty<string>();
+        if (request.TemplateId is Guid requestedTemplateId && requestedTemplateId != Guid.Empty)
+        {
+            var template = await _db.SpecTemplates
+                .Include(x => x.Parameters)
+                    .ThenInclude(x => x.Parameter)
+                .AsNoTracking()
+                .SingleOrDefaultAsync(x => x.Id == requestedTemplateId, ct);
+            if (template is null)
+            {
+                return BadRequest(new ApiError("规格书模板不存在"));
+            }
+            if (!template.IsActive)
+            {
+                return BadRequest(new ApiError("规格书模板已停用"));
+            }
+            if (!IsTemplateApplicable(template, equipment))
+            {
+                return BadRequest(new ApiError("所选模板不适用于该设备"));
+            }
+
+            requiredKeys = template.Parameters
+                .Where(x => x.IsRequired)
+                .Select(x => x.Parameter.Name.Trim())
+                .Where(x => x.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            templateId = template.Id;
+            templateCode = template.Code;
+        }
+
+        if (ValidateRequiredParameters(parameters, requiredKeys) is ActionResult missing)
+        {
+            return missing;
+        }
+
         if (await _db.EquipmentSpecs.AnyAsync(x => x.EquipmentId == equipmentId && x.SpecCode == code, ct))
         {
             return Conflict(new ApiError("该设备下规格书编号已存在"));
@@ -126,7 +168,10 @@ public sealed class EquipmentSpecsController : ApiControllerBase
             SpecCode = code,
             SpecName = name,
             ContentJson = contentJson,
-            Version = 1
+            Version = 1,
+            TemplateId = templateId,
+            TemplateCode = templateCode,
+            RequiredKeysJson = SpecRequiredKeys.Serialize(requiredKeys)
         };
         _db.EquipmentSpecs.Add(spec);
         _db.AddAudit(CurrentUserId, CurrentUserName, "Create", "EquipmentSpec",
@@ -162,10 +207,19 @@ public sealed class EquipmentSpecsController : ApiControllerBase
                 new ApiError("只能修改当前项目范围内的设备规格书"));
         }
 
-        if (ValidateRequest(request, out var code, out var name, out var contentJson) is ActionResult invalid)
+        if (ValidateRequest(request, out var code, out var name, out var contentJson,
+                out var parameters) is ActionResult invalid)
         {
             return invalid;
         }
+
+        // 编辑时按创建时的必填快照校验，模板后续调整不影响历史规格书。
+        if (ValidateRequiredParameters(parameters, SpecRequiredKeys.Parse(spec.RequiredKeysJson))
+            is ActionResult missing)
+        {
+            return missing;
+        }
+
         if (await _db.EquipmentSpecs.AnyAsync(
                 x => x.EquipmentId == spec.EquipmentId && x.SpecCode == code && x.Id != id, ct))
         {
@@ -218,11 +272,13 @@ public sealed class EquipmentSpecsController : ApiControllerBase
         EquipmentSpecUpsertRequest request,
         out string code,
         out string name,
-        out string contentJson)
+        out string contentJson,
+        out IReadOnlyList<SpecParameterDto> parameters)
     {
         code = (request.SpecCode ?? string.Empty).Trim();
         name = (request.SpecName ?? string.Empty).Trim();
         contentJson = "{}";
+        parameters = Array.Empty<SpecParameterDto>();
 
         if (code.Length == 0 || name.Length == 0)
         {
@@ -236,13 +292,55 @@ public sealed class EquipmentSpecsController : ApiControllerBase
         {
             return BadRequest(new ApiError("规格书名称不能超过 200 个字符"));
         }
-        if (!SpecContentCodec.TryNormalize(request.Parameters, out var parameters, out var error))
+        if (!SpecContentCodec.TryNormalize(request.Parameters, out var normalized, out var error))
         {
             return BadRequest(new ApiError(error ?? "规格书参数无效"));
         }
 
+        parameters = normalized;
         contentJson = SpecContentCodec.Serialize(parameters);
         return null;
+    }
+
+    /// <summary>服务端必填兜底：每个快照必填参数名都必须存在且值非空。</summary>
+    private static ActionResult? ValidateRequiredParameters(
+        IReadOnlyList<SpecParameterDto> parameters,
+        IReadOnlyList<string> requiredKeys)
+    {
+        if (requiredKeys.Count == 0)
+        {
+            return null;
+        }
+
+        var provided = parameters
+            .Where(x => !string.IsNullOrWhiteSpace(x.Value))
+            .Select(x => x.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = requiredKeys
+            .Where(key => !provided.Contains(key))
+            .ToList();
+        return missing.Count == 0
+            ? null
+            : new BadRequestObjectResult(
+                new ApiError("缺少模板必填参数：" + string.Join("、", missing)));
+    }
+
+    /// <summary>模板的专业/设备类型为空表示不限；非空时必须与设备一致。</summary>
+    private static bool IsTemplateApplicable(SpecTemplate template, Equipment equipment)
+    {
+        if (template.Discipline is { } discipline &&
+            !string.Equals(discipline.ToString(), equipment.Discipline.ToString(),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!string.IsNullOrWhiteSpace(template.EquipmentTypeCode) &&
+            !string.Equals(template.EquipmentTypeCode, equipment.TypeCode,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return true;
     }
 
     private async Task<bool> CanAccessProjectAsync(Guid projectId, CancellationToken ct) =>
@@ -262,6 +360,9 @@ public sealed class EquipmentSpecsController : ApiControllerBase
             SpecCode = spec.SpecCode,
             SpecName = spec.SpecName,
             Parameters = parameters,
+            TemplateId = spec.TemplateId,
+            TemplateCode = spec.TemplateCode,
+            RequiredKeys = SpecRequiredKeys.Parse(spec.RequiredKeysJson),
             Version = spec.Version,
             ContentWarning = warning,
             CreatedAt = spec.CreatedAt,

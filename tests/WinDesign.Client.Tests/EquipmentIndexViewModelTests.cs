@@ -1,4 +1,4 @@
-using WinDesign.Client.Services;
+﻿using WinDesign.Client.Services;
 using WinDesign.DesignClient.ViewModels;
 using WinDesign.Client.ViewModels;
 using WinDesign.Contracts.Dictionaries;
@@ -173,16 +173,24 @@ public class EquipmentIndexViewModelTests
 
         // 模拟管理员修改编号规定（顺序号 4 → 5、类型长度 5 → 10）后直接打开新建对话框。
         api.NumberingRules[project.Id] = new NumberingRuleDto(
-            Guid.NewGuid(), project.Id,
-            NumberingFields.UnitCode, "-", 4,
-            NumberingFields.EquipmentTypeCode, "-", 10, 5, string.Empty, 2);
+            Guid.NewGuid(),
+            project.Id,
+            new[]
+            {
+                new NumberingSegmentDto(Guid.Empty, 1, NumberingFields.UnitCode, "-", 4, null),
+                new NumberingSegmentDto(Guid.Empty, 2, NumberingFields.EquipmentTypeCode, "-", 10, null),
+                new NumberingSegmentDto(Guid.Empty, 3, NumberingFields.Sequence, string.Empty, 5, null),
+                new NumberingSegmentDto(Guid.Empty, 4, NumberingFields.Suffix, string.Empty, 2, null)
+            });
 
         await viewModel.NewEquipmentCommand.ExecuteAsync(null);
 
         Assert.NotNull(dialogs.LastContext);
         Assert.NotNull(dialogs.LastContext!.NumberingRule);
-        Assert.Equal(5, dialogs.LastContext.NumberingRule!.SequenceLength);
-        Assert.Equal(10, dialogs.LastContext.NumberingRule.TypeLength);
+        Assert.Equal(5, dialogs.LastContext.NumberingRule!.Segments
+            .Single(x => x.Source == NumberingFields.Sequence).Length);
+        Assert.Equal(10, dialogs.LastContext.NumberingRule.Segments
+            .Single(x => x.Source == NumberingFields.EquipmentTypeCode).Length);
     }
 
     [Fact]
@@ -420,6 +428,36 @@ public class EquipmentIndexViewModelTests
 
         Assert.Single(api.EquipmentSpecs);
         Assert.Contains("已有规格书", viewModel.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task SaveRowAsync_PersistsInlineEdits()
+    {
+        var (api, project, _) = CreateData();
+        var building = api.PbsNodes.Single(x => x.NodeType == "Building");
+        var viewModel = CreateViewModel(api, project);
+        await viewModel.RefreshAsync();
+
+        var row = viewModel.Equipments.Single();
+        var edited = row with
+        {
+            Name = "行内改名",
+            PbsNodeId = building.Id,
+            Location = "行内位置"
+        };
+        viewModel.Equipments[viewModel.Equipments.IndexOf(row)] = edited;
+
+        await viewModel.SaveRowAsync(edited);
+
+        var saved = api.Equipments.Single(x => x.Id == row.Id);
+        Assert.Equal("行内改名", saved.Name);
+        Assert.Equal(building.Id, saved.PbsNodeId);
+        Assert.Equal("行内位置", saved.Location);
+
+        // 服务端返回的记录替换本地行，建筑物编码立即回填。
+        var displayed = viewModel.Equipments.Single(x => x.Id == row.Id);
+        Assert.Equal(building.Code, displayed.PbsNodeCode);
+        Assert.Contains("已保存", viewModel.StatusMessage);
     }
 
     private static (FakeApiClient Api, ProjectDto Project, PbsNodeDto Root) CreateData()

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WinDesign.Client.Services;
@@ -268,6 +269,7 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
     private readonly SessionService _session;
     private readonly ProjectContext _context;
     private readonly TelecomSwitchSettings _switchSettings;
+    private readonly IExportFileDialogService _exportDialogs;
     private readonly List<TelecomRoomRowViewModel> _selectedRooms = new();
     private TelecomPbsCatalog? _catalog;
 
@@ -336,11 +338,13 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
     public TelecomStatsViewModel(
         SessionService session,
         ProjectContext context,
-        TelecomSwitchSettings? switchSettings = null)
+        TelecomSwitchSettings? switchSettings = null,
+        IExportFileDialogService? exportDialogs = null)
     {
         _session = session;
         _context = context;
         _switchSettings = switchSettings ?? new TelecomSwitchSettings();
+        _exportDialogs = exportDialogs ?? new ExportFileDialogService();
         UtilizationPercent = _switchSettings.UtilizationPercent;
         Title = "信息设计";
         _context.ProjectChanged += OnProjectChanged;
@@ -499,6 +503,56 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
         await LoadRoomsAsync(project.Id);
         StatusMessage = "信息设计已保存";
     });
+
+    /// <summary>
+    /// 把房间明细导出为 Excel。导出的是当前全部行（含未保存的编辑），
+    /// 不受表格列筛选影响；列顺序与界面一致，数字保持数字类型。
+    /// </summary>
+    [RelayCommand]
+    private void ExportToExcel()
+    {
+        if (Rooms.Count == 0)
+        {
+            ErrorMessage = "当前没有可导出的信息点数据";
+            return;
+        }
+
+        var projectName = _context.CurrentProject?.Name;
+        var path = _exportDialogs.PickExcelSavePath(
+            ExcelExporter.SuggestFileName("信息设计", projectName));
+        if (path is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var headers = new[]
+            {
+                "装置", "建筑物", "楼层", "房间号",
+                "信息点", "电话点", "无线 AP", "备注"
+            };
+            var rows = Rooms.Select(row => new object?[]
+            {
+                row.UnitCode,
+                row.BuildingCode,
+                row.Floor,
+                row.Code,
+                row.DataPointCount,
+                row.PhonePointCount,
+                row.ApCount,
+                row.Remark
+            }).ToList();
+
+            ExcelExporter.Export(path, "房间明细", headers, rows);
+            ErrorMessage = null;
+            StatusMessage = $"已导出 {rows.Count} 行到 {Path.GetFileName(path)}";
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = "导出 Excel 失败：" + ex.Message;
+        }
+    }
 
     /// <summary>切换工作区前只提交已有房间的修改，新建未保存的行不自动创建。</summary>
     public async Task SavePendingAsync()

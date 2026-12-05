@@ -113,8 +113,12 @@
                         <Button Content="保存更改" Command="{Binding SaveChangesCommand}"
                                 Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Padding="12,6"
                                 IsEnabled="{Binding CanWrite}" />
+                        <Button Content="导出为 Excel" Command="{Binding ExportToExcelCommand}"
+                                Style="{StaticResource SecondaryButton}" Margin="12,0,0,0" Padding="10,6"
+                                IsEnabled="{Binding Context.HasProject}"
+                                ToolTip="把房间明细的全部信息点导出为可编辑的 .xlsx 文件" />
                         <Button Content="刷新" Command="{Binding RefreshCommand}"
-                                Style="{StaticResource SecondaryButton}" Margin="12,0,0,0" Padding="10,6" />
+                                Style="{StaticResource SecondaryButton}" Margin="6,0,0,0" Padding="10,6" />
                     </StackPanel>
                 </Grid>
 
@@ -315,7 +319,8 @@
                                                             HeaderTemplate="{StaticResource TelecomFilterHeaderTemplate}"
                                                             ElementStyle="{StaticResource TelecomCellText}"
                                                             Binding="{Binding ApCount, UpdateSourceTrigger=PropertyChanged}" />
-                                        <DataGridTextColumn Header="备注" Width="130" MinWidth="100"
+                                        <!-- 最后一列用星号宽度撑满右侧空白；变窄到 MinWidth 后由横向滚动条承接 -->
+                                        <DataGridTextColumn Header="备注" Width="*" MinWidth="100"
                                                             HeaderTemplate="{StaticResource TelecomFilterHeaderTemplate}"
                                                             ElementStyle="{StaticResource TelecomCellText}"
                                                             Binding="{Binding Remark, UpdateSourceTrigger=PropertyChanged}" />
@@ -462,18 +467,23 @@
                                           AutoGenerateColumns="False" IsReadOnly="True"
                                           CanUserAddRows="False" CanUserDeleteRows="False"
                                           HeadersVisibility="Column" MaxHeight="180"
+                                          HorizontalScrollBarVisibility="Auto"
                                           BorderBrush="{StaticResource BorderBrush}" BorderThickness="1">
                                     <DataGrid.Columns>
+                                        <!-- Auto：列宽取「表头/内容」较大者，避免固定宽度在数字列后留白；
+                                             MinWidth 给表头兜底，窗口变窄时由横向滚动条承接而不是裁字 -->
                                         <DataGridTextColumn Header="建筑物" Binding="{Binding Building}"
-                                                            Width="110" MinWidth="100" />
+                                                            Width="Auto" MinWidth="64" />
                                         <DataGridTextColumn Header="信息点" Binding="{Binding DataPointCount}"
-                                                            Width="85" MinWidth="85" />
+                                                            Width="Auto" MinWidth="64" />
                                         <DataGridTextColumn Header="无线 AP" Binding="{Binding ApCount}"
-                                                            Width="105" MinWidth="105" />
+                                                            Width="Auto" MinWidth="78" />
                                         <DataGridTextColumn Header="接入交换机" Binding="{Binding AccessSwitchCount}"
-                                                            Width="115" MinWidth="115" />
+                                                            Width="Auto" MinWidth="90" />
+                                        <!-- 最后一列用星号宽度，吃掉其余列自适应后剩下的空白；
+                                             MinWidth 保证变窄时表头不被裁掉，放不下时由横向滚动条承接 -->
                                         <DataGridTextColumn Header="PoE 交换机" Binding="{Binding PoeSwitchCount}"
-                                                            Width="115" MinWidth="115" />
+                                                            Width="*" MinWidth="92" />
                                     </DataGrid.Columns>
                                 </DataGrid>
 

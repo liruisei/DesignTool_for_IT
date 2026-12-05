@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Reflection;
@@ -8,7 +8,9 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using WinDesign.Client.Services;
+using WinDesign.Client.ViewModels;
 using WinDesign.DesignClient.ViewModels;
 using WinDesign.Contracts.Equipment;
 
@@ -226,24 +228,79 @@ public partial class EquipmentIndexView : UserControl
     /// </summary>
     private void OnGridPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not DataGrid grid || grid.SelectedItems.Count <= 1)
+        if (sender is not DataGrid grid)
         {
             return;
         }
 
-        // 点击来自复选框时放行，交给 OnRowCheckBoxPreviewMouseLeftButtonDown 切换。
-        if (FindAncestor<CheckBox>(e.OriginalSource as DependencyObject) is not null)
+        // 复选框、下拉框和正在编辑的文本框自己处理点击，不能被多选拦截。
+        if (FindAncestor<CheckBox>(e.OriginalSource as DependencyObject) is not null ||
+            FindAncestor<ComboBox>(e.OriginalSource as DependencyObject) is not null ||
+            FindAncestor<TextBox>(e.OriginalSource as DependencyObject) is not null)
         {
             return;
         }
 
-        // 只拦截数据行；表头、滚动条和空白区域保持 DataGrid 默认行为。
+        // 只处理数据行；表头、滚动条和空白区域保持 DataGrid 默认行为。
         if (ItemsControl.ContainerFromElement(grid, e.OriginalSource as DependencyObject) is not DataGridRow)
         {
             return;
         }
 
-        e.Handled = true;
+        // 多选时点击数据单元格允许收起多选并进入编辑；
+        // 只有点击行空白处才保持多选，不把勾选集合折叠成单选。
+        if (grid.SelectedItems.Count > 1 &&
+            FindAncestor<DataGridCell>(e.OriginalSource as DependencyObject) is null)
+        {
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>
+    /// 单击可编辑单元格（名称、安装位置）直接进入编辑。
+    /// 放在 MouseUp 之后用 Background 优先级执行，确保上一个单元格已经完成提交。
+    /// </summary>
+    private void OnGridPreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not DataGrid grid)
+        {
+            return;
+        }
+
+        if (FindAncestor<CheckBox>(e.OriginalSource as DependencyObject) is not null ||
+            FindAncestor<ComboBox>(e.OriginalSource as DependencyObject) is not null ||
+            FindAncestor<TextBox>(e.OriginalSource as DependencyObject) is not null)
+        {
+            return;
+        }
+
+        if (ItemsControl.ContainerFromElement(grid, e.OriginalSource as DependencyObject) is not DataGridRow row ||
+            FindAncestor<DataGridCell>(e.OriginalSource as DependencyObject) is not { } cell)
+        {
+            return;
+        }
+
+        var column = cell.Column;
+        if (column is null ||
+            column.IsReadOnly ||
+            ReferenceEquals(column, _checkBoxColumn) ||
+            cell.IsEditing)
+        {
+            return;
+        }
+
+
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (cell.IsEditing || !cell.IsVisible)
+            {
+                return;
+            }
+
+            cell.Focus();
+            grid.CurrentCell = new DataGridCellInfo(row.Item, column);
+            var started = grid.BeginEdit();
+        }));
     }
 
     /// <summary>
@@ -296,21 +353,27 @@ public partial class EquipmentIndexView : UserControl
         }
 
         _syncingSelection = true;
-        try
-        {
-            SyncSelectedEquipments(EquipmentGrid, FrozenEquipmentGrid);
-            if (DataContext is EquipmentIndexViewModel viewModel)
-            {
-                // 勾选框绑定 DataGridRow.IsSelected，多选状态统一由 ViewModel 镜像。
-                viewModel.UpdateSelection(EquipmentGrid.SelectedItems.OfType<EquipmentDto>());
-            }
-        }
-        finally
-        {
-            _syncingSelection = false;
-        }
 
-        UpdateSelectAllState();
+        // 不能在 SelectionChanged 事务内部清空/添加另一表格的选中项：
+        // WPF 选择器可能因重复键抛异常（ComboBox 选择行时会走这里）。
+        // 延后到事件处理完成后再同步。
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            try
+            {
+                SyncSelectedEquipments(EquipmentGrid, FrozenEquipmentGrid);
+                if (DataContext is EquipmentIndexViewModel viewModel)
+                {
+                    // 勾选框绑定 DataGridRow.IsSelected，多选状态统一由 ViewModel 镜像。
+                    viewModel.UpdateSelection(EquipmentGrid.SelectedItems.OfType<EquipmentDto>());
+                }
+                UpdateSelectAllState();
+            }
+            finally
+            {
+                _syncingSelection = false;
+            }
+        }));
     }
 
     private void OnFrozenGridSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -321,29 +384,58 @@ public partial class EquipmentIndexView : UserControl
         }
 
         _syncingSelection = true;
-        try
-        {
-            SyncSelectedEquipments(FrozenEquipmentGrid, EquipmentGrid);
-            if (DataContext is EquipmentIndexViewModel viewModel)
-            {
-                viewModel.UpdateSelection(FrozenEquipmentGrid.SelectedItems.OfType<EquipmentDto>());
-            }
-        }
-        finally
-        {
-            _syncingSelection = false;
-        }
 
-        UpdateSelectAllState();
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            try
+            {
+                SyncSelectedEquipments(FrozenEquipmentGrid, EquipmentGrid);
+                if (DataContext is EquipmentIndexViewModel viewModel)
+                {
+                    viewModel.UpdateSelection(FrozenEquipmentGrid.SelectedItems.OfType<EquipmentDto>());
+                }
+                UpdateSelectAllState();
+            }
+            finally
+            {
+                _syncingSelection = false;
+            }
+        }));
     }
 
     private static void SyncSelectedEquipments(DataGrid source, DataGrid target)
     {
-        var selected = source.SelectedItems.Cast<object>().ToList();
-        target.SelectedItems.Clear();
-        foreach (var item in selected)
+        try
         {
-            target.SelectedItems.Add(item);
+            var selected = source.SelectedItems.Cast<object>().ToList();
+            if (target.SelectedItems.Count == selected.Count &&
+                selected.All(target.SelectedItems.Contains))
+            {
+                return;
+            }
+
+            // 不要用 SelectedItems.Clear()：两个 DataGrid 共享同一 ItemsSource 时，
+            // WPF Selector 会在 ClearItems 内抛重复键异常并直接终止进程。
+            // 改为逐项移除/添加，并兜住该 WPF 缺陷。
+            foreach (var item in target.SelectedItems.Cast<object>().ToList())
+            {
+                if (!selected.Contains(item))
+                {
+                    target.SelectedItems.Remove(item);
+                }
+            }
+
+            foreach (var item in selected)
+            {
+                if (!target.SelectedItems.Contains(item))
+                {
+                    target.SelectedItems.Add(item);
+                }
+            }
+        }
+        catch (ArgumentException ex)
+        {
+            // WPF Selector 内部状态竞争；忽略后本轮视觉同步可能不完整，但不会崩溃。
         }
     }
 
@@ -646,8 +738,15 @@ public partial class EquipmentIndexView : UserControl
             return;
         }
 
-        // 只有双击数据行才打开；表头分隔线、滚动条和空白区域不响应。
+        // 只有双击位号列才打开属性页；其他列单击即可行内编辑。
         if (ItemsControl.ContainerFromElement(grid, e.OriginalSource as DependencyObject) is not DataGridRow)
+        {
+            return;
+        }
+
+        var cell = FindAncestor<DataGridCell>(e.OriginalSource as DependencyObject);
+        if (cell?.Column is null ||
+            !string.Equals(cell.Column.Header?.ToString(), "位号", StringComparison.Ordinal))
         {
             return;
         }
@@ -658,6 +757,113 @@ public partial class EquipmentIndexView : UserControl
         {
             viewModel.EditEquipmentCommand.Execute(null);
             e.Handled = true;
+        }
+    }
+
+    // ---------- 行内编辑：位号列锁定，其余列直接编辑并自动保存 ----------
+
+    /// <summary>
+    /// 选中建筑物后写入行并立即保存。下拉框常驻单元格，不依赖 DataGrid 编辑事务；
+    /// 即使保存失败，单元格也会立即显示选中的编码。
+    /// </summary>
+    private void OnBuildingSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        SaveBuildingSelection(sender);
+    }
+
+    /// <summary>下拉关闭时再兜底保存一次；选择事件没触发或绑定时序异常时也能落库。</summary>
+    private void OnBuildingDropDownClosed(object? sender, EventArgs e)
+    {
+        SaveBuildingSelection(sender);
+    }
+
+    private void SaveBuildingSelection(object? sender)
+    {
+        if (sender is not ComboBox combo ||
+            combo.SelectedItem is not PbsNodeOption option ||
+            ResolveRowEquipment(combo) is not { } equipment)
+        {
+            return;
+        }
+
+
+        // 绑定可能已先把 PbsNodeId 写入行对象，这里再写一次保证生效。
+        // 是否需要真正 PUT 由 ViewModel 的快照比较决定：初始绑定时会跳过，用户选择时才会保存。
+        typeof(EquipmentDto)
+            .GetProperty(nameof(EquipmentDto.PbsNodeId))
+            ?.SetValue(equipment, option.Id);
+
+
+        if (DataContext is EquipmentIndexViewModel viewModel)
+        {
+            _ = viewModel.SaveRowAsync(equipment);
+        }
+    }
+
+    /// <summary>编辑模板的 DataContext 正常是行对象；万一被替换，从 DataGridRow 兜底取。</summary>
+    private static EquipmentDto? ResolveRowEquipment(ComboBox combo) =>
+        combo.DataContext as EquipmentDto ??
+        FindAncestor<DataGridRow>(combo)?.Item as EquipmentDto;
+
+    private void OnGridBeginningEdit(object? sender, DataGridBeginningEditEventArgs e)
+    {
+        // 位号不允许行内修改，双击位号或点「编辑」走属性页。
+        var cancel = e.Column is null ||
+                     e.Column.IsReadOnly ||
+                     string.Equals(e.Column.Header?.ToString(), "位号", StringComparison.Ordinal);
+        if (cancel)
+        {
+            e.Cancel = true;
+        }
+    }
+
+    /// <summary>
+    /// 单元格提交时把编辑框文本明确写回行，避免绑定在 init-only 属性上静默失败，
+    /// 保证后续行提交时的快照比较能识别出修改。
+    /// </summary>
+    private void OnGridCellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
+    {
+
+        if (e.EditAction != DataGridEditAction.Commit ||
+            e.Column is null ||
+            e.Row.Item is not EquipmentDto equipment ||
+            e.EditingElement is not TextBox textBox)
+        {
+            return;
+        }
+
+        switch (e.Column.Header?.ToString())
+        {
+            case "名称":
+                SetProperty(equipment, nameof(EquipmentDto.Name), textBox.Text);
+                break;
+            case "安装位置":
+                SetProperty(
+                    equipment,
+                    nameof(EquipmentDto.Location),
+                    string.IsNullOrWhiteSpace(textBox.Text) ? null : textBox.Text);
+                break;
+        }
+    }
+
+    private static void SetProperty(object target, string propertyName, object? value) =>
+        target.GetType().GetProperty(propertyName)?.SetValue(target, value);
+
+    /// <summary>行提交后把名称、所属建筑物、安装位置等写回服务端。</summary>
+    private void OnGridRowEditEnding(object? sender, DataGridRowEditEndingEventArgs e)
+    {
+        var row = e.Row.Item as EquipmentDto;
+
+        if (e.EditAction != DataGridEditAction.Commit ||
+            e.Row.Item is not EquipmentDto equipment ||
+            equipment.Id == Guid.Empty)
+        {
+            return;
+        }
+
+        if (DataContext is EquipmentIndexViewModel viewModel)
+        {
+            _ = viewModel.SaveRowAsync(equipment);
         }
     }
 }

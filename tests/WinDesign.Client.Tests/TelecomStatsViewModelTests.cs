@@ -1,3 +1,5 @@
+using System.IO;
+using ClosedXML.Excel;
 using WinDesign.Client.Services;
 using WinDesign.Contracts.Pbs;
 using WinDesign.Contracts.Telecom;
@@ -313,6 +315,70 @@ public class TelecomStatsViewModelTests
 
         Assert.Equal(30, api.TelecomRooms.Single().DataPointCount);
         Assert.Single(api.TelecomRooms);
+    }
+
+    [Fact]
+    public async Task ExportToExcel_WritesAllRowsIncludingUnsavedEdits()
+    {
+        var api = new FakeApiClient();
+        var (building, _, _) = AddTelecomPbs(api);
+        AddSwitchModels(api);
+        AddRoom(api, building, "1F", "R101", 10, 2, 1);
+
+        var path = Path.Combine(
+            Path.GetTempPath(),
+            $"windesign-telecom-{Guid.NewGuid():N}.xlsx");
+        var dialogs = new FakeExportFileDialogService { NextPath = path };
+        var viewModel = new TelecomStatsViewModel(
+            api.CreateSession(),
+            new ProjectContext { CurrentProject = api.Project },
+            new TelecomSwitchSettings(),
+            dialogs);
+        await viewModel.RefreshAsync();
+
+        // 新增一行并编辑但不保存：导出应包含界面上当前输入的内容。
+        viewModel.AddRoomCommand.Execute(null);
+        var newRow = viewModel.Rooms[^1];
+        newRow.Code = "R999";
+        newRow.DataPointCount = 50;
+
+        try
+        {
+            viewModel.ExportToExcelCommand.Execute(null);
+
+            Assert.StartsWith("信息设计_", dialogs.LastSuggestedFileName);
+            Assert.EndsWith(".xlsx", dialogs.LastSuggestedFileName);
+
+            using var workbook = new XLWorkbook(path);
+            var sheet = workbook.Worksheet("房间明细");
+            Assert.Equal("装置", sheet.Cell(1, 1).GetString());
+            Assert.Equal("备注", sheet.Cell(1, 8).GetString());
+
+            Assert.Equal(2, sheet.LastRowUsed()!.RowNumber() - 1);
+            Assert.Equal("R101", sheet.Cell(2, 4).GetString());
+            Assert.Equal(10d, sheet.Cell(2, 5).GetDouble());
+            Assert.Equal("R999", sheet.Cell(3, 4).GetString());
+            Assert.Equal(50d, sheet.Cell(3, 5).GetDouble());
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    private sealed class FakeExportFileDialogService : IExportFileDialogService
+    {
+        public string? NextPath { get; set; }
+        public string? LastSuggestedFileName { get; private set; }
+
+        public string? PickExcelSavePath(string suggestedFileName)
+        {
+            LastSuggestedFileName = suggestedFileName;
+            return NextPath;
+        }
     }
 
     private static TelecomStatsViewModel CreateViewModel(FakeApiClient api) =>

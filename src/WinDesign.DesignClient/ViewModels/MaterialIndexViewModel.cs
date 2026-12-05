@@ -5,6 +5,7 @@ using WinDesign.Client.Services;
 using WinDesign.Client.ViewModels;
 using WinDesign.Contracts.Equipment;
 using WinDesign.Contracts.Materials;
+using WinDesign.Contracts.OptionDictionaries;
 
 namespace WinDesign.DesignClient.ViewModels;
 
@@ -18,6 +19,8 @@ public partial class MaterialIndexViewModel : ViewModelBase
     private readonly ProjectContext _context;
     private readonly IMaterialDialogService _dialogs;
     private List<EquipmentDto> _equipment = new();
+    private IReadOnlyList<string> _unitOptions = Array.Empty<string>();
+    private IReadOnlyList<string> _materialOptions = Array.Empty<string>();
 
     public ObservableCollection<MaterialItemDto> Materials { get; } = new();
     public ObservableCollection<MaterialEquipmentOption> EquipmentFilterOptions { get; } = new();
@@ -64,8 +67,11 @@ public partial class MaterialIndexViewModel : ViewModelBase
             return;
         }
 
-        // 材料与设备各自独立加载：设备接口失败时，材料列表仍应可用。
-        await Task.WhenAll(LoadEquipmentAsync(project.Id), LoadMaterialsAsync(project.Id));
+        // 材料、设备与选项字典各自独立加载：设备接口失败时，材料列表仍应可用。
+        await Task.WhenAll(
+            LoadEquipmentAsync(project.Id),
+            LoadMaterialsAsync(project.Id),
+            LoadOptionDictionariesAsync());
     });
 
     [RelayCommand]
@@ -88,7 +94,9 @@ public partial class MaterialIndexViewModel : ViewModelBase
         var context = new MaterialEditorContext(
             null,
             BuildEditorEquipmentOptions(),
-            IsReadOnly: false);
+            IsReadOnly: false,
+            UnitOptions: _unitOptions,
+            MaterialOptions: _materialOptions);
         var result = _dialogs.EditMaterial(context);
         if (result is null)
         {
@@ -120,7 +128,9 @@ public partial class MaterialIndexViewModel : ViewModelBase
         var context = new MaterialEditorContext(
             selected,
             BuildEditorEquipmentOptions(),
-            IsReadOnly: IsReadOnly);
+            IsReadOnly: IsReadOnly,
+            UnitOptions: _unitOptions,
+            MaterialOptions: _materialOptions);
         var result = _dialogs.EditMaterial(context);
         if (result is null)
         {
@@ -232,11 +242,32 @@ public partial class MaterialIndexViewModel : ViewModelBase
         return options;
     }
 
+    /// <summary>材料单位/材质字典；只取启用字典，供材料编辑弹窗做下拉。</summary>
+    private async Task LoadOptionDictionariesAsync()
+    {
+        var dictionaries = await _session.Api.GetOptionDictionariesAsync(activeOnly: true);
+        _unitOptions = ValuesOf(dictionaries, OptionDictionaryCodes.MaterialUnit);
+        _materialOptions = ValuesOf(dictionaries, OptionDictionaryCodes.MaterialMaterial);
+    }
+
+    private static IReadOnlyList<string> ValuesOf(
+        IReadOnlyList<OptionDictionaryDto> dictionaries,
+        string code) =>
+        dictionaries.FirstOrDefault(x =>
+            string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase))
+            ?.Items
+            .OrderBy(x => x.SortOrder)
+            .Select(x => x.Value)
+            .ToList()
+        ?? new List<string>();
+
     private void Clear()
     {
         Materials.Clear();
         EquipmentFilterOptions.Clear();
         _equipment = new List<EquipmentDto>();
+        _unitOptions = Array.Empty<string>();
+        _materialOptions = Array.Empty<string>();
         SelectedMaterial = null;
         FilterEquipment = null;
     }

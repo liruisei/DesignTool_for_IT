@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -9,10 +9,12 @@ using WinDesign.Contracts.Dictionaries;
 using WinDesign.Contracts.Equipment;
 using WinDesign.Contracts.Materials;
 using WinDesign.Contracts.Numbering;
+using WinDesign.Contracts.OptionDictionaries;
 using WinDesign.Contracts.Pbs;
 using WinDesign.Contracts.Permissions;
 using WinDesign.Contracts.Projects;
 using WinDesign.Contracts.Plants;
+using WinDesign.Contracts.SpecTemplates;
 using WinDesign.Contracts.Telecom;
 using WinDesign.Contracts.Users;
 using WinDesign.Contracts.Workspaces;
@@ -427,6 +429,21 @@ public sealed class ApiClient : IApiClient
         return SendAsync<EquipmentDto>(message, ct);
     }
 
+    public Task<NextSequenceDto> GetNextSequenceAsync(
+        Guid projectId,
+        string prefix,
+        string suffix,
+        int length,
+        CancellationToken ct = default) =>
+        SendAsync<NextSequenceDto>(
+            Request(
+                HttpMethod.Get,
+                $"api/projects/{projectId}/equipments/next-sequence" +
+                $"?prefix={Uri.EscapeDataString(prefix)}" +
+                $"&suffix={Uri.EscapeDataString(suffix)}" +
+                $"&length={length}"),
+            ct);
+
     public Task<EquipmentDto> UpdateEquipmentAsync(
         Guid id,
         EquipmentUpsertRequest request,
@@ -482,6 +499,100 @@ public sealed class ApiClient : IApiClient
 
     public Task DeleteEquipmentSpecAsync(Guid id, CancellationToken ct = default) =>
         SendNoContentAsync(Request(HttpMethod.Delete, $"api/specs/{id}"), ct);
+
+    // ---------- 通用选项字典 ----------
+    public Task<IReadOnlyList<OptionDictionaryDto>> GetOptionDictionariesAsync(
+        bool activeOnly = false,
+        CancellationToken ct = default) =>
+        SendAsync<IReadOnlyList<OptionDictionaryDto>>(
+            Request(HttpMethod.Get, $"api/option-dictionaries?activeOnly={activeOnly}"), ct);
+
+    public Task<OptionDictionaryDto> CreateOptionDictionaryAsync(
+        OptionDictionaryUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var message = Request(HttpMethod.Post, "api/option-dictionaries");
+        message.Content = JsonContent.Create(request, options: JsonOptions);
+        return SendAsync<OptionDictionaryDto>(message, ct);
+    }
+
+    public Task<OptionDictionaryDto> UpdateOptionDictionaryAsync(
+        Guid id,
+        OptionDictionaryUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var message = Request(HttpMethod.Put, $"api/option-dictionaries/{id}");
+        message.Content = JsonContent.Create(request, options: JsonOptions);
+        return SendAsync<OptionDictionaryDto>(message, ct);
+    }
+
+    public Task DeleteOptionDictionaryAsync(Guid id, CancellationToken ct = default) =>
+        SendNoContentAsync(Request(HttpMethod.Delete, $"api/option-dictionaries/{id}"), ct);
+
+    // ---------- 规格书参数库与模板（管理端） ----------
+    public Task<IReadOnlyList<SpecParameterDefinitionDto>> GetSpecParametersAsync(
+        bool includeInactive = true,
+        string? search = null,
+        CancellationToken ct = default)
+    {
+        var query = $"api/spec-parameters?includeInactive={includeInactive}";
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            query += "&search=" + Uri.EscapeDataString(search);
+        }
+        return SendAsync<IReadOnlyList<SpecParameterDefinitionDto>>(
+            Request(HttpMethod.Get, query), ct);
+    }
+
+    public Task<SpecParameterDefinitionDto> CreateSpecParameterAsync(
+        SpecParameterUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var message = Request(HttpMethod.Post, "api/spec-parameters");
+        message.Content = JsonContent.Create(request, options: JsonOptions);
+        return SendAsync<SpecParameterDefinitionDto>(message, ct);
+    }
+
+    public Task<SpecParameterDefinitionDto> UpdateSpecParameterAsync(
+        Guid id,
+        SpecParameterUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var message = Request(HttpMethod.Put, $"api/spec-parameters/{id}");
+        message.Content = JsonContent.Create(request, options: JsonOptions);
+        return SendAsync<SpecParameterDefinitionDto>(message, ct);
+    }
+
+    public Task DeleteSpecParameterAsync(Guid id, CancellationToken ct = default) =>
+        SendNoContentAsync(Request(HttpMethod.Delete, $"api/spec-parameters/{id}"), ct);
+
+    public Task<IReadOnlyList<SpecTemplateDto>> GetSpecTemplatesAsync(
+        bool activeOnly = false,
+        CancellationToken ct = default) =>
+        SendAsync<IReadOnlyList<SpecTemplateDto>>(
+            Request(HttpMethod.Get, $"api/spec-templates?activeOnly={activeOnly}"), ct);
+
+    public Task<SpecTemplateDto> CreateSpecTemplateAsync(
+        SpecTemplateUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var message = Request(HttpMethod.Post, "api/spec-templates");
+        message.Content = JsonContent.Create(request, options: JsonOptions);
+        return SendAsync<SpecTemplateDto>(message, ct);
+    }
+
+    public Task<SpecTemplateDto> UpdateSpecTemplateAsync(
+        Guid id,
+        SpecTemplateUpsertRequest request,
+        CancellationToken ct = default)
+    {
+        var message = Request(HttpMethod.Put, $"api/spec-templates/{id}");
+        message.Content = JsonContent.Create(request, options: JsonOptions);
+        return SendAsync<SpecTemplateDto>(message, ct);
+    }
+
+    public Task DeleteSpecTemplateAsync(Guid id, CancellationToken ct = default) =>
+        SendNoContentAsync(Request(HttpMethod.Delete, $"api/spec-templates/{id}"), ct);
 
     // ---------- materials ----------
     public Task<PagedResult<MaterialItemDto>> GetMaterialsAsync(

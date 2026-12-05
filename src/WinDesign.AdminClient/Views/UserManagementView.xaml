@@ -117,9 +117,8 @@
                                  Height="38" Visibility="Collapsed"
                                  Text="{Binding EditPassword, UpdateSourceTrigger=PropertyChanged}" />
 
-                        <Button x:Name="PasswordEyeButton" Grid.Column="1" Content="&#xE052;"
-                                FontFamily="Segoe MDL2 Assets" FontSize="15"
-                                Style="{StaticResource ToolButton}" Width="34" Height="38"
+                        <Button x:Name="PasswordEyeButton" Grid.Column="1"
+                                Style="{StaticResource PasswordEyeButton}" Width="34" Height="38"
                                 Margin="6,0,0,0" Click="OnTogglePasswordVisibility"
                                 ToolTip="显示密码" />
                     </Grid>

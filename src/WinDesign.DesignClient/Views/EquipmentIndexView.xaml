@@ -101,20 +101,25 @@
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" IsEnabled="{Binding Context.HasProject}">
                         <Button Content="新建" Command="{Binding NewEquipmentCommand}" Style="{StaticResource PrimaryButton}"
-                                IsEnabled="{Binding CanCreateNew}" Padding="12,6" />
+                                IsEnabled="{Binding CanCreateNew}" Padding="12,6"
+                                ToolTip="打开属性页录入位号与设备类型，保存后出现在表格中" />
                         <Button Content="编辑" Command="{Binding EditEquipmentCommand}" Style="{StaticResource SecondaryButton}"
                                 Margin="6,0,0,0" Padding="12,6" IsEnabled="{Binding IsSingleSelection}" />
                         <Button Content="复制" Command="{Binding DuplicateEquipmentCommand}" Style="{StaticResource SecondaryButton}"
                                 Margin="6,0,0,0" Padding="12,6" IsEnabled="{Binding IsSingleSelection}" />
                         <Button Content="删除" Command="{Binding DeleteEquipmentCommand}" Style="{StaticResource DangerButton}"
                                 Margin="6,0,0,0" Padding="12,6" IsEnabled="{Binding HasSelection}" />
+                        <Button Content="导出为 Excel" Command="{Binding ExportToExcelCommand}"
+                                Style="{StaticResource SecondaryButton}"
+                                Margin="12,0,0,0" Padding="10,6"
+                                ToolTip="把索引表的全部设备导出为可编辑的 .xlsx 文件" />
                         <Button Content="刷新" Command="{Binding RefreshCommand}" Style="{StaticResource SecondaryButton}"
-                                Margin="12,0,0,0" Padding="10,6" IsEnabled="{Binding CanRefresh}" />
+                                Margin="6,0,0,0" Padding="10,6" IsEnabled="{Binding CanRefresh}" />
                     </StackPanel>
                 </Grid>
 
-                <TextBlock Grid.Row="1" Style="{StaticResource MutedText}" Margin="0,0,0,10"
-                           Text="双击行打开属性页；勾选多行可批量删除，单击行不会取消已勾选的行；右键行可编辑、删除或创建规格书；表头可按列筛选、点击排序；底部可设置冻结列。" />
+                <TextBlock Grid.Row="1" Style="{StaticResource MutedText}" Margin="0,0,0,10" TextWrapping="Wrap"
+                           Text="「新建」打开属性页录入位号与类型，保存后出现在表格中；单击名称、安装位置即可直接编辑，所属建筑物直接点下拉选择，离开行时自动保存；位号列不可行内修改，双击位号或点「编辑」打开属性页；勾选多行可批量删除；表头可按列筛选、点击排序；底部可设置冻结列。" />
 
                 <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,12">
                     <TextBox Width="230" Style="{StaticResource Input}"
@@ -144,10 +149,15 @@
                         <DataGrid x:Name="FrozenEquipmentGrid" Grid.Column="0"
                                   ItemsSource="{Binding Equipments}"
                                   AutoGenerateColumns="False"
+                                  IsReadOnly="False"
+                                  BeginningEdit="OnGridBeginningEdit"
+                                  CellEditEnding="OnGridCellEditEnding"
+                                  RowEditEnding="OnGridRowEditEnding"
                                   CanUserReorderColumns="True"
                                   SelectionMode="Extended" SelectionUnit="FullRow"
                                   SelectionChanged="OnFrozenGridSelectionChanged"
                                   PreviewMouseLeftButtonDown="OnGridPreviewMouseLeftButtonDown"
+                                  PreviewMouseLeftButtonUp="OnGridPreviewMouseLeftButtonUp"
                                   PreviewMouseRightButtonDown="OnGridPreviewMouseRightButtonDown"
                                   MouseDoubleClick="OnGridMouseDoubleClick"
                                   ColumnReordered="OnEquipmentColumnReordered"
@@ -189,10 +199,15 @@
                         <DataGrid x:Name="EquipmentGrid" Grid.Column="1"
                                   ItemsSource="{Binding Equipments}" SelectedItem="{Binding SelectedEquipment}"
                                   AutoGenerateColumns="False"
+                                  IsReadOnly="False"
+                                  BeginningEdit="OnGridBeginningEdit"
+                                  CellEditEnding="OnGridCellEditEnding"
+                                  RowEditEnding="OnGridRowEditEnding"
                                   CanUserReorderColumns="True"
                                   SelectionMode="Extended" SelectionUnit="FullRow"
                                   SelectionChanged="OnGridSelectionChanged"
                                   PreviewMouseLeftButtonDown="OnGridPreviewMouseLeftButtonDown"
+                                  PreviewMouseLeftButtonUp="OnGridPreviewMouseLeftButtonUp"
                                   PreviewMouseRightButtonDown="OnGridPreviewMouseRightButtonDown"
                                   MouseDoubleClick="OnGridMouseDoubleClick"
                                   ColumnReordered="OnEquipmentColumnReordered"
@@ -204,15 +219,34 @@
                             <DataGrid.Columns>
                                 <!-- 位号按内容自适应，确保 1279-SW-ACC-0001 这类长位号完整显示 -->
                                 <DataGridTextColumn Header="位号" Binding="{Binding TagNo}"
-                                                    Width="Auto" MinWidth="130"
+                                                    Width="Auto" MinWidth="130" IsReadOnly="True"
                                                     HeaderTemplate="{StaticResource IndexFilterHeaderTemplate}" />
                                 <!-- 名称按内容自适应，避免固定宽度留下大片空白 -->
                                 <DataGridTextColumn Header="名称" Binding="{Binding Name}"
                                                     Width="Auto" MinWidth="120"
                                                     HeaderTemplate="{StaticResource IndexFilterHeaderTemplate}" />
-                                <DataGridTextColumn Header="所属建筑物" Binding="{Binding PbsNodeCode}"
-                                                    Width="Auto" MinWidth="90"
-                                                    HeaderTemplate="{StaticResource IndexFilterHeaderTemplate}" />
+                                <!-- 所属建筑物：单元格内常驻下拉框，只显示编码；选中即写回并保存。 -->
+                                <DataGridTemplateColumn Header="所属建筑物" Width="Auto" MinWidth="120"
+                                                        SortMemberPath="PbsNodeCode" IsReadOnly="True"
+                                                        HeaderTemplate="{StaticResource IndexFilterHeaderTemplate}">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <ComboBox ItemsSource="{Binding DataContext.PbsEditorOptions,
+                                                          RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                      DisplayMemberPath="Display"
+                                                      SelectedValuePath="Id"
+                                                      SelectedValue="{Binding PbsNodeId, Mode=TwoWay,
+                                                          UpdateSourceTrigger=PropertyChanged}"
+                                                      SelectionChanged="OnBuildingSelectionChanged"
+                                                      DropDownClosed="OnBuildingDropDownClosed"
+                                                      Height="24" Padding="6,0" Margin="0"
+                                                      VerticalContentAlignment="Center"
+                                                      FontSize="12.5"
+                                                      BorderThickness="0"
+                                                      Background="Transparent" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                                 <!-- 最后一列占满剩余宽度，右侧不留空白 -->
                                 <DataGridTextColumn Header="安装位置" Binding="{Binding Location}"
                                                     Width="*" MinWidth="170"

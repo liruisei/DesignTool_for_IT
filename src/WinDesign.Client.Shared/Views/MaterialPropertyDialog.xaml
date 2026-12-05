@@ -40,12 +40,24 @@
                 </StackPanel>
                 <StackPanel Width="330" Margin="0,0,14,10">
                     <TextBlock Text="材质" Style="{StaticResource FieldLabel}" Margin="0,0,0,4" />
+                    <ComboBox IsEditable="False" IsEnabled="{Binding IsEditable}"
+                              Visibility="{Binding HasMaterialOptions, Converter={StaticResource BoolToVis}}"
+                              ItemsSource="{Binding MaterialOptions}"
+                              SelectedItem="{Binding EditMaterial}"
+                              ToolTip="来自「字典管理」的材料材质；留空表示不填" />
                     <TextBox Style="{StaticResource Input}" IsEnabled="{Binding IsEditable}"
+                             Visibility="{Binding HasNoMaterialOptions, Converter={StaticResource BoolToVis}}"
                              Text="{Binding EditMaterial, UpdateSourceTrigger=PropertyChanged}" />
                 </StackPanel>
                 <StackPanel Width="155" Margin="0,0,14,10">
                     <TextBlock Text="单位" Style="{StaticResource FieldLabel}" Margin="0,0,0,4" />
+                    <ComboBox IsEditable="False" IsEnabled="{Binding IsEditable}"
+                              Visibility="{Binding HasUnitOptions, Converter={StaticResource BoolToVis}}"
+                              ItemsSource="{Binding UnitOptions}"
+                              SelectedItem="{Binding EditUnit}"
+                              ToolTip="来自「字典管理」的材料单位" />
                     <TextBox Style="{StaticResource Input}" IsEnabled="{Binding IsEditable}"
+                             Visibility="{Binding HasNoUnitOptions, Converter={StaticResource BoolToVis}}"
                              Text="{Binding EditUnit, UpdateSourceTrigger=PropertyChanged}" />
                 </StackPanel>
                 <StackPanel Width="155" Margin="0,0,14,10">

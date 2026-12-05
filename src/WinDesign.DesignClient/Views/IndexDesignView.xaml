@@ -156,9 +156,13 @@
                     <!-- 两行分组表头：DataGrid 不支持合并表头，改用 Grid + ItemsControl；
                          表头与数据行放在同一个 ScrollViewer 内，横向滚动时保持对齐。 -->
                     <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" MaxHeight="260">
-                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-                            <!-- 底部留白：Windows 11 的悬浮横向滚动条会覆盖在内容上方，避免压住最后一行文字 -->
-                            <StackPanel Margin="0,0,0,14">
+                        <ScrollViewer x:Name="BuildingTotalsScroll"
+                                      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                            <!-- 底部留白：Windows 11 的悬浮横向滚动条会覆盖在内容上方，避免压住最后一行文字。
+                                 MinWidth 跟随视口：宽度富余时整表撑满（最后一列用 * 吃掉剩余），
+                                 视口窄于表格内容时保持内容宽度，由横向滚动条承接而不是裁字。 -->
+                            <StackPanel Margin="0,0,0,14"
+                                        MinWidth="{Binding ViewportWidth, ElementName=BuildingTotalsScroll}">
                                 <!-- 表头：第 1 行是分组标题，第 2 行是数量 / 剩余 -->
                                 <Grid Background="{StaticResource BgBrush}">
                                     <Grid.ColumnDefinitions>
@@ -168,7 +172,7 @@
                                         <ColumnDefinition Width="90" />
                                         <ColumnDefinition Width="80" />
                                         <ColumnDefinition Width="65" />
-                                        <ColumnDefinition Width="70" />
+                                        <ColumnDefinition Width="*" MinWidth="70" />
                                     </Grid.ColumnDefinitions>
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
@@ -235,7 +239,7 @@
                                                     <ColumnDefinition Width="90" />
                                                     <ColumnDefinition Width="80" />
                                                     <ColumnDefinition Width="65" />
-                                                    <ColumnDefinition Width="70" />
+                                                    <ColumnDefinition Width="*" MinWidth="70" />
                                                 </Grid.ColumnDefinitions>
 
                                                 <Border BorderBrush="{StaticResource GridLineVerticalBrush}"
