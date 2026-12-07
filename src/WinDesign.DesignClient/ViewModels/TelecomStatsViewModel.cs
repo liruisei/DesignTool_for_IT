@@ -148,7 +148,7 @@ public partial class TelecomRoomRowViewModel : ObservableObject
     [ObservableProperty]
     private string floor = string.Empty;
 
-    /// <summary>房间号：进入界面后作为房间的唯一标识，对应接口的 Code。</summary>
+    /// <summary>房间号：对应接口的 Code，允许为空（尚未编号的房间）。</summary>
     [ObservableProperty]
     private string code = string.Empty;
 
@@ -261,7 +261,7 @@ public partial class TelecomRoomRowViewModel : ObservableObject
 /// <summary>
 /// 设计端信息设计：一页完成建筑/楼层/房间点位数录入，下方内嵌索引表，
 /// 并按交换机样本库的端口规格和可用率实时计算接入 / PoE 交换机台数。
-/// 交换机按建筑物独立配置：先在每栋建筑物内取整，再把各楼台数相加。
+/// 计算单元是「建筑物 + 楼层」：每个单元独立取整，并从样本库自动选出台数最少的型号组合。
 /// 电话点只统计、不占用交换机电口。
 /// </summary>
 public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
@@ -272,21 +272,20 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
     private readonly IExportFileDialogService _exportDialogs;
     private readonly List<TelecomRoomRowViewModel> _selectedRooms = new();
     private TelecomPbsCatalog? _catalog;
+    private IReadOnlyList<SwitchModelDto> _switchModels = Array.Empty<SwitchModelDto>();
 
     public ObservableCollection<TelecomRoomRowViewModel> Rooms { get; } = new();
     public ObservableCollection<PbsNodeOption> BuildingOptions { get; } = new();
-    public ObservableCollection<SwitchModelDto> AccessSwitchModels { get; } = new();
-    public ObservableCollection<SwitchModelDto> PoeSwitchModels { get; } = new();
-    public ObservableCollection<BuildingSwitchRow> BuildingSwitchTotals { get; } = new();
+    public ObservableCollection<FloorSwitchRow> FloorSwitchTotals { get; } = new();
 
     [ObservableProperty]
     private TelecomRoomRowViewModel? selectedRoom;
 
     [ObservableProperty]
-    private SwitchModelDto? selectedAccessSwitch;
+    private string accessSwitchSummary = "按样本库自动选型";
 
     [ObservableProperty]
-    private SwitchModelDto? selectedPoeSwitch;
+    private string poeSwitchSummary = "按样本库自动选型";
 
     [ObservableProperty]
     private double utilizationPercent = 80;
@@ -321,12 +320,6 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
 
     [ObservableProperty]
     private int poeSwitchTotal;
-
-    /// <summary>接入交换机结果下方的型号说明；未选样本时给出提示。</summary>
-    public string AccessSwitchHint => TelecomSwitchCalculator.DescribeSwitch(SelectedAccessSwitch);
-
-    /// <summary>PoE 交换机结果下方的型号说明；未选样本时给出提示。</summary>
-    public string PoeSwitchHint => TelecomSwitchCalculator.DescribeSwitch(SelectedPoeSwitch);
 
     public bool CanWrite => _session.IsAdmin || _session.IsDesigner;
     public bool IsReadOnly => !CanWrite;
@@ -366,25 +359,8 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
         var nodes = await _session.Api.GetPbsNodesAsync(plantId.Value);
         BuildBuildingOptions(nodes, project.PbsRootNodeId);
 
-        var models = await _session.Api.GetSwitchModelsAsync(activeOnly: true);
-        // 优先沿用当前页选择，其次使用共享设置（索引设计页展示的即这份取值）。
-        var accessId = SelectedAccessSwitch?.Id ?? _switchSettings.AccessSwitchId;
-        var poeId = SelectedPoeSwitch?.Id ?? _switchSettings.PoeSwitchId;
-        AccessSwitchModels.Clear();
-        PoeSwitchModels.Clear();
-        foreach (var model in models)
-        {
-            // 类型不再区分 Access / PoE：两个下拉都列出全部启用样本，由用户各自选型。
-            AccessSwitchModels.Add(model);
-            PoeSwitchModels.Add(model);
-        }
-
-        SelectedAccessSwitch = AccessSwitchModels.FirstOrDefault(x => x.Id == accessId)
-                               ?? AccessSwitchModels.FirstOrDefault(x => !x.IsPoe)
-                               ?? AccessSwitchModels.FirstOrDefault();
-        SelectedPoeSwitch = PoeSwitchModels.FirstOrDefault(x => x.Id == poeId)
-                            ?? PoeSwitchModels.FirstOrDefault(x => x.IsPoe)
-                            ?? PoeSwitchModels.FirstOrDefault();
+        // 选型由样本库自动完成，页面只需保留启用中的样本用于计算。
+        _switchModels = await _session.Api.GetSwitchModelsAsync(activeOnly: true);
 
         await LoadRoomsAsync(project.Id);
         StatusMessage = null;
@@ -486,7 +462,7 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
         var project = _context.CurrentProject
             ?? throw new ApiException("请先选择工作区项目");
 
-        ValidateRows(Rooms, requireAll: true);
+        ValidateRows(Rooms);
         foreach (var row in Rooms.ToList())
         {
             var request = ToRequest(row);
@@ -563,7 +539,7 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
             return;
         }
 
-        ValidateRows(dirty, requireAll: true);
+        ValidateRows(dirty);
         foreach (var row in dirty)
         {
             await _session.Api.UpdateTelecomRoomAsync(row.Id!.Value, ToRequest(row));
@@ -576,23 +552,11 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
         Recompute();
     }
 
-    partial void OnSelectedAccessSwitchChanged(SwitchModelDto? value)
-    {
-        _switchSettings.AccessSwitchId = value?.Id;
-        Recompute();
-    }
-
-    partial void OnSelectedPoeSwitchChanged(SwitchModelDto? value)
-    {
-        _switchSettings.PoeSwitchId = value?.Id;
-        Recompute();
-    }
-
     private void OnRowPropertyChanged(object? sender, PropertyChangedEventArgs e) => Recompute();
 
     private void OnProjectChanged(object? sender, EventArgs e) => _ = RefreshAsync();
 
-    private void ValidateRows(IReadOnlyCollection<TelecomRoomRowViewModel> rows, bool requireAll)
+    private void ValidateRows(IReadOnlyCollection<TelecomRoomRowViewModel> rows)
     {
         var catalog = _catalog
             ?? throw new ApiException("PBS 目录尚未加载，请先刷新页面");
@@ -617,10 +581,7 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
             {
                 throw new ApiException($"第 {index} 行：楼层不能为空");
             }
-            if (requireAll && string.IsNullOrWhiteSpace(row.Code))
-            {
-                throw new ApiException($"第 {index} 行：房间号不能为空");
-            }
+            // 房间号允许为空：部分房间尚未编号，不能因此阻止保存。
             // 房间名称是接口兼容字段，界面统一以房间号（Code）作为标识。
             if (row.DataPointCount < 0 || row.PhonePointCount < 0 || row.ApCount < 0)
             {
@@ -632,7 +593,7 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
     private static TelecomRoomUpsertRequest ToRequest(TelecomRoomRowViewModel row) => new(
         row.PbsNodeId,
         row.Floor.Trim(),
-        row.Code.Trim(),
+        (row.Code ?? string.Empty).Trim(),
         row.Name.Trim(),
         row.DataPointCount,
         row.PhonePointCount,
@@ -757,8 +718,6 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
 
     private void Recompute()
     {
-        var accessPorts = SelectedAccessSwitch?.ElectricalPorts ?? 0;
-        var poePorts = SelectedPoeSwitch?.ElectricalPorts ?? 0;
         var utilization = Math.Clamp(UtilizationPercent, 1, 100);
 
         BuildingCount = Rooms.Select(x => x.PbsNodeId).Distinct().Count();
@@ -778,24 +737,33 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
         string BuildingCode(TelecomRoomRowViewModel row) =>
             buildingCodes.TryGetValue(row.PbsNodeId, out var display) ? display : "未指定建筑";
 
-        // 交换机按建筑物独立配置：每栋楼先各自向上取整，再把各楼台数相加。
-        var buildingRows = TelecomSwitchCalculator.ByBuilding(
-            Rooms.Select(x => (x.PbsNodeId, BuildingCode(x), x.DataPointCount, x.ApCount)),
-            accessPorts,
-            poePorts,
+        // 计算单元是「建筑物 + 楼层」：同一栋楼的不同楼层分别取整、分别选型。
+        var floorRows = TelecomSwitchCalculator.ByBuildingFloor(
+            Rooms.Select(x => (x.PbsNodeId, BuildingCode(x), x.Floor, x.DataPointCount, x.ApCount)),
+            _switchModels,
             utilization);
 
-        BuildingSwitchTotals.Clear();
-        foreach (var row in buildingRows)
+        FloorSwitchTotals.Clear();
+        foreach (var row in floorRows)
         {
-            BuildingSwitchTotals.Add(row);
+            FloorSwitchTotals.Add(row);
         }
 
-        AccessSwitchTotal = TelecomSwitchCalculator.TotalAccess(buildingRows);
-        PoeSwitchTotal = TelecomSwitchCalculator.TotalPoe(buildingRows);
+        AccessSwitchTotal = floorRows.Sum(x => x.AccessSwitchCount);
+        PoeSwitchTotal = floorRows.Sum(x => x.PoeSwitchCount);
 
-        OnPropertyChanged(nameof(AccessSwitchHint));
-        OnPropertyChanged(nameof(PoeSwitchHint));
+        var accessSummary = TelecomSwitchCalculator.Summarize(floorRows.Select(x => x.Access));
+        var poeSummary = TelecomSwitchCalculator.Summarize(floorRows.Select(x => x.Poe));
+        AccessSwitchSummary = !string.IsNullOrEmpty(accessSummary)
+            ? "自动选型：" + accessSummary
+            : floorRows.Any(x => x.DataPointCount > 0)
+                ? "样本库中没有可用的接入交换机"
+                : "按样本库自动选型";
+        PoeSwitchSummary = !string.IsNullOrEmpty(poeSummary)
+            ? "自动选型：" + poeSummary
+            : floorRows.Any(x => x.ApCount > 0)
+                ? "样本库中没有可用的 PoE 交换机"
+                : "按样本库自动选型";
     }
 
     private void ClearAll()
@@ -809,12 +777,9 @@ public partial class TelecomStatsViewModel : ViewModelBase, IPendingChanges
         DeleteMenuHeader = "删除";
         BuildingOptions.Clear();
         _catalog = null;
-        AccessSwitchModels.Clear();
-        PoeSwitchModels.Clear();
-        BuildingSwitchTotals.Clear();
+        _switchModels = Array.Empty<SwitchModelDto>();
+        FloorSwitchTotals.Clear();
         SelectedRoom = null;
-        SelectedAccessSwitch = null;
-        SelectedPoeSwitch = null;
         Recompute();
     }
 

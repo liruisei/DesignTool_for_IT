@@ -11,7 +11,8 @@ namespace WinDesign.DesignClient.ViewModels;
 
 /// <summary>
 /// 索引设计：设备索引表 + 只读的交换机计算结果。
-/// 选型与可用率来自「信息设计」页（共享 <see cref="TelecomSwitchSettings"/>），本页不提供修改入口。
+/// 可用率来自「信息设计」页（共享 <see cref="TelecomSwitchSettings"/>）；
+/// 交换机型号由样本库自动优化，本页不提供修改入口。
 /// </summary>
 public partial class IndexDesignViewModel : ViewModelBase
 {
@@ -28,10 +29,10 @@ public partial class IndexDesignViewModel : ViewModelBase
     public ObservableCollection<BuildingSwitchRow> BuildingSwitchTotals { get; } = new();
 
     [ObservableProperty]
-    private string accessSwitchText = "未选择交换机样本";
+    private string accessSwitchText = "按样本库自动选型";
 
     [ObservableProperty]
-    private string poeSwitchText = "未选择交换机样本";
+    private string poeSwitchText = "按样本库自动选型";
 
     [ObservableProperty]
     private string utilizationText = "80%";
@@ -156,19 +157,29 @@ public partial class IndexDesignViewModel : ViewModelBase
 
     private void Recompute()
     {
-        var access = Resolve(isPoe: false, _switchSettings.AccessSwitchId);
-        var poe = Resolve(isPoe: true, _switchSettings.PoeSwitchId);
         var utilization = Math.Clamp(_switchSettings.UtilizationPercent, 1, 100);
-
-        AccessSwitchText = Describe(access);
-        PoeSwitchText = Describe(poe);
         UtilizationText = $"{utilization:0.#}%";
 
-        var rows = TelecomSwitchCalculator.ByBuilding(
-            _rooms.Select(x => (x.PbsNodeId, x.BuildingCode, x.DataPointCount, x.ApCount)),
-            access?.ElectricalPorts ?? 0,
-            poe?.ElectricalPorts ?? 0,
+        // 计算单位是「建筑物 + 楼层」；本页按建筑物汇总展示，剩余台数仍按建筑物扣除。
+        var floorRows = TelecomSwitchCalculator.ByBuildingFloor(
+            _rooms.Select(x => (x.PbsNodeId, x.BuildingCode, x.Floor, x.DataPointCount, x.ApCount)),
+            _models,
             utilization);
+
+        var accessSummary = TelecomSwitchCalculator.Summarize(floorRows.Select(x => x.Access));
+        var poeSummary = TelecomSwitchCalculator.Summarize(floorRows.Select(x => x.Poe));
+        AccessSwitchText = !string.IsNullOrEmpty(accessSummary)
+            ? "自动选型：" + accessSummary
+            : floorRows.Any(x => x.DataPointCount > 0)
+                ? "样本库中没有可用的接入交换机"
+                : "按样本库自动选型";
+        PoeSwitchText = !string.IsNullOrEmpty(poeSummary)
+            ? "自动选型：" + poeSummary
+            : floorRows.Any(x => x.ApCount > 0)
+                ? "样本库中没有可用的 PoE 交换机"
+                : "按样本库自动选型";
+
+        var rows = TelecomSwitchCalculator.AggregateByBuilding(floorRows);
 
         BuildingSwitchTotals.Clear();
         foreach (var row in rows)
@@ -251,14 +262,4 @@ public partial class IndexDesignViewModel : ViewModelBase
 
     partial void OnPoeSwitchRemainingChanged(int value) =>
         OnPropertyChanged(nameof(PoeSwitchRemainingText));
-
-    private SwitchModelDto? Resolve(bool isPoe, Guid? id) =>
-        _models.FirstOrDefault(x => x.Id == id)
-        ?? _models.FirstOrDefault(x => x.IsPoe == isPoe)
-        ?? _models.FirstOrDefault();
-
-    private static string Describe(SwitchModelDto? model) =>
-        model is null
-            ? "未选择交换机样本"
-            : $"{model.Code} · {model.Name}（{model.ElectricalPorts} 口）";
 }

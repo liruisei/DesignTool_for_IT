@@ -30,30 +30,33 @@ public class TelecomStatsViewModelTests
         Assert.Equal(110, viewModel.PhonePointTotal);
         Assert.Equal(10, viewModel.ApTotal);
 
-        // 电话点不占用交换机电口：接入交换机只按 120 个信息点计算。
-        // 24 口 * 80% 可用 = 19.2 -> ceil(120 / 19.2) = 7
-        Assert.Equal(7, viewModel.AccessSwitchTotal);
-        // 10 个 AP / 19.2 -> 1 台 PoE
+        // 电话点不占用交换机电口：接入交换机只按信息点计算。
+        // 计算单元是「建筑物 + 楼层」：B1-1F（100 点）3×48 口、B1-2F（20 点）1×48 口。
+        Assert.Equal(4, viewModel.AccessSwitchTotal);
+        // 10 个 AP /（24 口 × 80%）-> 1 台 PoE
         Assert.Equal(1, viewModel.PoeSwitchTotal);
 
-        // 计算结果区显示所选样本的型号与端口数。
-        Assert.Equal("SW-24A · 24 口", viewModel.AccessSwitchHint);
-        Assert.Equal("SW-24P · 24 口", viewModel.PoeSwitchHint);
+        // 结果区展示自动选型后的采购组合。
+        Assert.Equal("自动选型：SW-48A×4", viewModel.AccessSwitchSummary);
+        Assert.Equal("自动选型：SW-24P×1", viewModel.PoeSwitchSummary);
 
-        // 台数按建筑物分行，B2 只有电话点，不需要交换机。
-        Assert.Equal(2, viewModel.BuildingSwitchTotals.Count);
-        var b1 = viewModel.BuildingSwitchTotals.Single(x => x.Building == "B1");
-        Assert.Equal(120, b1.DataPointCount);
-        Assert.Equal(10, b1.ApCount);
-        Assert.Equal(7, b1.AccessSwitchCount);
-        Assert.Equal(1, b1.PoeSwitchCount);
-        var b2 = viewModel.BuildingSwitchTotals.Single(x => x.Building == "B2");
+        // 台数按「建筑物 + 楼层」分行，B2 只有电话点，不需要交换机。
+        Assert.Equal(3, viewModel.FloorSwitchTotals.Count);
+        var b1First = viewModel.FloorSwitchTotals.Single(x => x.Building == "B1" && x.Floor == "1F");
+        Assert.Equal(100, b1First.DataPointCount);
+        Assert.Equal(10, b1First.ApCount);
+        Assert.Equal(3, b1First.AccessSwitchCount);
+        Assert.Equal(1, b1First.PoeSwitchCount);
+        var b1Second = viewModel.FloorSwitchTotals.Single(x => x.Building == "B1" && x.Floor == "2F");
+        Assert.Equal(1, b1Second.AccessSwitchCount);
+        Assert.Equal(0, b1Second.PoeSwitchCount);
+        var b2 = viewModel.FloorSwitchTotals.Single(x => x.Building == "B2");
         Assert.Equal(0, b2.AccessSwitchCount);
         Assert.Equal(0, b2.PoeSwitchCount);
     }
 
     [Fact]
-    public async Task SwitchCounts_AreRoundedPerBuilding_NotAcrossBuildings()
+    public async Task SwitchCounts_AreCalculatedPerBuildingAndFloor_NotAcrossUnits()
     {
         var api = new FakeApiClient();
         var (building1, building2, _) = AddTelecomPbs(api);
@@ -64,17 +67,34 @@ public class TelecomStatsViewModelTests
         var viewModel = CreateViewModel(api);
         await viewModel.RefreshAsync();
 
-        // 合计 15 个信息点若跨楼合并只需 1 台，但每栋楼各自取整后是 2 台。
+        // 合计 15 个信息点若跨楼合并只需 1 台，但每个「建筑物 + 楼层」各自取整后是 2 台。
         Assert.Equal(2, viewModel.AccessSwitchTotal);
         Assert.Equal(2, viewModel.PoeSwitchTotal);
-        Assert.All(viewModel.BuildingSwitchTotals,
+        Assert.All(viewModel.FloorSwitchTotals,
             x => Assert.Equal(1, x.AccessSwitchCount));
-        Assert.All(viewModel.BuildingSwitchTotals,
+        Assert.All(viewModel.FloorSwitchTotals,
             x => Assert.Equal(1, x.PoeSwitchCount));
     }
 
     [Fact]
-    public async Task SwitchingAccessModel_RecalculatesTotal()
+    public async Task SwitchCounts_AreNotMergedAcrossFloorsOfTheSameBuilding()
+    {
+        var api = new FakeApiClient();
+        var (building, _, _) = AddTelecomPbs(api);
+        AddSwitchModels(api);
+        AddRoom(api, building, "1F", "R101", 10, 0, 0);
+        AddRoom(api, building, "2F", "R201", 10, 0, 0);
+
+        var viewModel = CreateViewModel(api);
+        await viewModel.RefreshAsync();
+
+        // 同一栋楼的 1F、2F 是两个计算单元，各 1 台，而不是合并成 1 台。
+        Assert.Equal(2, viewModel.FloorSwitchTotals.Count);
+        Assert.Equal(2, viewModel.AccessSwitchTotal);
+    }
+
+    [Fact]
+    public async Task AutoSelection_MinimizesSwitchCount_ThenFitsCapacity()
     {
         var api = new FakeApiClient();
         var (building, _, _) = AddTelecomPbs(api);
@@ -84,16 +104,30 @@ public class TelecomStatsViewModelTests
         var viewModel = CreateViewModel(api);
         await viewModel.RefreshAsync();
 
-        Assert.Equal(24, viewModel.SelectedAccessSwitch!.ElectricalPorts);
-        Assert.Equal(3, viewModel.AccessSwitchTotal); // ceil(50 / 19.2)
-
-        viewModel.SelectedAccessSwitch = viewModel.AccessSwitchModels
-            .Single(x => x.ElectricalPorts == 48);
-        Assert.Equal(2, viewModel.AccessSwitchTotal); // ceil(50 / 38.4)
+        // 50 个点：2×24 口只有 38.4 个可用口，不够；最少需要 2 台。
+        // 在 2 台的组合里，48+24（57.6 个可用口）比 2×48（76.8）更贴近点数，被优先选中。
+        Assert.Equal(2, viewModel.AccessSwitchTotal);
+        Assert.Equal("自动选型：SW-48A×1 + SW-24A×1", viewModel.AccessSwitchSummary);
     }
 
     [Fact]
-    public async Task SwitchSelectionAndUtilization_AreSharedThroughSettings()
+    public async Task AutoSelection_PrefersOneLargeSwitchFor26Points()
+    {
+        var api = new FakeApiClient();
+        var (building, _, _) = AddTelecomPbs(api);
+        AddSwitchModels(api);
+        AddRoom(api, building, "1F", "R101", 26, 0, 0);
+
+        var viewModel = CreateViewModel(api);
+        await viewModel.RefreshAsync();
+
+        // 26 个点：2×24 口可用 38.4 也能放下，但台数更多；优先 1 台 48 口。
+        Assert.Equal(1, viewModel.AccessSwitchTotal);
+        Assert.Equal("自动选型：SW-48A×1", viewModel.AccessSwitchSummary);
+    }
+
+    [Fact]
+    public async Task UtilizationPercent_IsSharedThroughSettings()
     {
         var api = new FakeApiClient();
         var (building, _, _) = AddTelecomPbs(api);
@@ -107,9 +141,8 @@ public class TelecomStatsViewModelTests
             settings);
         await viewModel.RefreshAsync();
 
-        // 信息设计页选中的样本与可用率写回共享设置，索引设计页据此只读展示。
-        Assert.Equal(viewModel.SelectedAccessSwitch!.Id, settings.AccessSwitchId);
-        Assert.Equal(viewModel.SelectedPoeSwitch!.Id, settings.PoeSwitchId);
+        // 可用率写回共享设置，索引设计页据此只读展示。
+        Assert.Equal(80, settings.UtilizationPercent);
 
         viewModel.UtilizationPercent = 50;
         Assert.Equal(50, settings.UtilizationPercent);
@@ -296,6 +329,29 @@ public class TelecomStatsViewModelTests
         var saved = Assert.Single(api.TelecomRooms);
         Assert.Equal("R-EMPTY", saved.Code);
         Assert.Equal(string.Empty, saved.Name);
+        Assert.Equal(building.Id, saved.PbsNodeId);
+    }
+
+    [Fact]
+    public async Task Save_AllowsEmptyRoomNumber()
+    {
+        var api = new FakeApiClient();
+        var (building, _, _) = AddTelecomPbs(api);
+        AddSwitchModels(api);
+
+        var viewModel = CreateViewModel(api);
+        await viewModel.RefreshAsync();
+
+        // 房间号允许置空：新增行不填房间号也能保存。
+        viewModel.AddRoomCommand.Execute(null);
+        viewModel.SelectedRoom!.Code = string.Empty;
+        viewModel.SelectedRoom.DataPointCount = 3;
+
+        await viewModel.SaveChangesCommand.ExecuteAsync(null);
+
+        Assert.Null(viewModel.ErrorMessage);
+        var saved = Assert.Single(api.TelecomRooms);
+        Assert.Equal(string.Empty, saved.Code);
         Assert.Equal(building.Id, saved.PbsNodeId);
     }
 

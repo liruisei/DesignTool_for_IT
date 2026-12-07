@@ -32,7 +32,7 @@ public class IndexDesignViewModelTests
             settings);
         await viewModel.RefreshAsync();
 
-        // 未在信息设计页选择时回退到第一个样本；两栋楼各自 1 台。
+        // 型号由样本库自动选型；两栋楼各自 1 台。
         Assert.Equal(2, viewModel.AccessSwitchTotal);
         Assert.Equal(2, viewModel.PoeSwitchTotal);
         Assert.Equal(2, viewModel.BuildingSwitchTotals.Count);
