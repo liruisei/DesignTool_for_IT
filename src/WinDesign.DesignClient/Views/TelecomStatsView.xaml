@@ -302,7 +302,7 @@
                                                             HeaderTemplate="{StaticResource TelecomFilterHeaderTemplate}"
                                                             ElementStyle="{StaticResource TelecomCellText}"
                                                             Binding="{Binding Floor, UpdateSourceTrigger=PropertyChanged}" />
-                                        <!-- 房间编码与房间名称合并为「房间号」：以编码作为唯一标识。 -->
+                                        <!-- 房间编码与房间名称合并为「房间号」；房间号允许为空。 -->
                                         <DataGridTextColumn Header="房间号" Width="90" MinWidth="70"
                                                             HeaderTemplate="{StaticResource TelecomFilterHeaderTemplate}"
                                                             ElementStyle="{StaticResource TelecomCellText}"
@@ -361,7 +361,7 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <!-- 交换机选型：规格来自样本库，可用率在本页调整 -->
+                        <!-- 交换机计算参数：型号由样本库自动优化，本页只需调整可用率 -->
                         <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="1"
                                 CornerRadius="4" Padding="10,8" Margin="0,0,0,10">
                             <StackPanel>
@@ -371,50 +371,12 @@
                                         <ColumnDefinition Width="86" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-
-                                    <TextBlock Text="接入交换机" VerticalAlignment="Center" />
-                                    <ComboBox Grid.Column="1" ItemsSource="{Binding AccessSwitchModels}"
-                                              SelectedItem="{Binding SelectedAccessSwitch}">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate>
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding Code}" FontWeight="SemiBold" />
-                                                    <TextBlock Text="{Binding Name}" Margin="8,0,0,0" />
-                                                    <TextBlock Text="{Binding ElectricalPorts, StringFormat='（{0} 口）'}"
-                                                               Margin="6,0,0,0" Foreground="{StaticResource TextSecondaryBrush}" />
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
-
-                                    <TextBlock Grid.Row="1" Text="PoE 交换机" VerticalAlignment="Center" Margin="0,6,0,0" />
-                                    <ComboBox Grid.Row="1" Grid.Column="1" Margin="0,6,0,0"
-                                              ItemsSource="{Binding PoeSwitchModels}"
-                                              SelectedItem="{Binding SelectedPoeSwitch}">
-                                        <ComboBox.ItemTemplate>
-                                            <DataTemplate>
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding Code}" FontWeight="SemiBold" />
-                                                    <TextBlock Text="{Binding Name}" Margin="8,0,0,0" />
-                                                    <TextBlock Text="{Binding ElectricalPorts, StringFormat='（{0} 口）'}"
-                                                               Margin="6,0,0,0" Foreground="{StaticResource TextSecondaryBrush}" />
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ComboBox.ItemTemplate>
-                                    </ComboBox>
-
-                                    <TextBlock Grid.Row="2" Text="可用率 %" VerticalAlignment="Center" Margin="0,6,0,0" />
-                                    <TextBox Grid.Row="2" Grid.Column="1" Margin="0,6,0,0" Width="90"
-                                             HorizontalAlignment="Left"
+                                    <TextBlock Text="可用率 %" VerticalAlignment="Center" />
+                                    <TextBox Grid.Column="1" Width="90" HorizontalAlignment="Left"
                                              Text="{Binding UtilizationPercent, UpdateSourceTrigger=LostFocus}" />
                                 </Grid>
                                 <TextBlock Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap"
-                                           Text="规格来自「设备样本库」中的交换机样本；接入交换机按信息点计算，PoE 交换机按无线 AP 计算，电话点不占用交换机电口。" />
+                                           Text="型号与台数由「设备样本库」中启用的交换机样本自动组合：先保证台数最少，再选择可用容量最贴近实际点数的端口组合。接入交换机按信息点计算，PoE 交换机按无线 AP 计算，电话点不占用交换机电口。" />
                             </StackPanel>
                         </Border>
 
@@ -441,7 +403,7 @@
                                                        Foreground="{StaticResource TextSecondaryBrush}" />
                                         </StackPanel>
                                         <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap"
-                                                   Text="{Binding AccessSwitchHint}" />
+                                                   Text="{Binding AccessSwitchSummary}" />
                                     </StackPanel>
 
                                     <Border Grid.Column="1" Width="1" Background="{StaticResource BorderBrush}"
@@ -457,13 +419,13 @@
                                                        Foreground="{StaticResource TextSecondaryBrush}" />
                                         </StackPanel>
                                         <TextBlock Style="{StaticResource MutedText}" TextWrapping="Wrap"
-                                                   Text="{Binding PoeSwitchHint}" />
+                                                   Text="{Binding PoeSwitchSummary}" />
                                     </StackPanel>
                                 </Grid>
 
-                                <TextBlock Text="按建筑物分别计算" Style="{StaticResource SubSection}"
+                                <TextBlock Text="按建筑物 + 楼层分别计算" Style="{StaticResource SubSection}"
                                            Margin="0,16,0,4" />
-                                <DataGrid ItemsSource="{Binding BuildingSwitchTotals}"
+                                <DataGrid ItemsSource="{Binding FloorSwitchTotals}"
                                           AutoGenerateColumns="False" IsReadOnly="True"
                                           CanUserAddRows="False" CanUserDeleteRows="False"
                                           HeadersVisibility="Column" MaxHeight="180"
@@ -474,21 +436,23 @@
                                              MinWidth 给表头兜底，窗口变窄时由横向滚动条承接而不是裁字 -->
                                         <DataGridTextColumn Header="建筑物" Binding="{Binding Building}"
                                                             Width="Auto" MinWidth="64" />
+                                        <DataGridTextColumn Header="楼层" Binding="{Binding Floor}"
+                                                            Width="Auto" MinWidth="48" />
                                         <DataGridTextColumn Header="信息点" Binding="{Binding DataPointCount}"
-                                                            Width="Auto" MinWidth="64" />
+                                                            Width="Auto" MinWidth="56" />
+                                        <DataGridTextColumn Header="接入交换机" Binding="{Binding AccessSwitchDisplay}"
+                                                            Width="Auto" MinWidth="120" />
                                         <DataGridTextColumn Header="无线 AP" Binding="{Binding ApCount}"
-                                                            Width="Auto" MinWidth="78" />
-                                        <DataGridTextColumn Header="接入交换机" Binding="{Binding AccessSwitchCount}"
-                                                            Width="Auto" MinWidth="90" />
+                                                            Width="Auto" MinWidth="60" />
                                         <!-- 最后一列用星号宽度，吃掉其余列自适应后剩下的空白；
                                              MinWidth 保证变窄时表头不被裁掉，放不下时由横向滚动条承接 -->
-                                        <DataGridTextColumn Header="PoE 交换机" Binding="{Binding PoeSwitchCount}"
-                                                            Width="*" MinWidth="92" />
+                                        <DataGridTextColumn Header="PoE 交换机" Binding="{Binding PoeSwitchDisplay}"
+                                                            Width="*" MinWidth="120" />
                                     </DataGrid.Columns>
                                 </DataGrid>
 
                                 <TextBlock Style="{StaticResource MutedText}" Margin="0,10,0,0" TextWrapping="Wrap"
-                                           Text="每栋建筑物先在楼内按「信息点（PoE 为无线 AP）÷（端口数 × 可用率）」向上取整，再把各楼台数相加；电话点不占用交换机电口。" />
+                                           Text="每个「建筑物 + 楼层」作为独立计算单元：先按点数和可用率确定最少台数，再从样本库选出可用容量最贴近点数的型号组合（例如 26 个信息点优先 1 台 48 口，而不是 2 台 24 口）。电话点不占用交换机电口。" />
                             </StackPanel>
                         </Border>
                     </Grid>

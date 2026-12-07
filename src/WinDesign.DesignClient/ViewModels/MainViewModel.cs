@@ -20,7 +20,7 @@ public partial class MainViewModel : ObservableObject
     private readonly IEquipmentDialogService _equipmentDialogs;
     private readonly ICategoryDialogService _categoryDialogs;
     private readonly ProjectContext _projectContext = new();
-    /// <summary>交换机选型与可用率：信息设计页可调整，索引设计页只读展示。</summary>
+    /// <summary>交换机可用率：信息设计页可调整，索引设计页只读展示；型号由样本库自动选型。</summary>
     private readonly TelecomSwitchSettings _switchSettings = new();
     private ExplorerNode? _pbsExplorerNode;
     private IReadOnlyList<PbsNodeDto> _pbsNodes = Array.Empty<PbsNodeDto>();

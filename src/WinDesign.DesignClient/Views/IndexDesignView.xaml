@@ -30,7 +30,7 @@
             </GridSplitter.Template>
         </GridSplitter>
 
-        <!-- 右：只读的交换机计算与结果，选型/可用率在信息设计页调整 -->
+        <!-- 右：只读的交换机计算与结果；型号自动选型，可用率在信息设计页调整 -->
         <Grid Grid.Column="2">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -67,7 +67,7 @@
                                    FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,6,0,0" />
                     </Grid>
                     <TextBlock Style="{StaticResource MutedText}" Margin="0,8,0,0" TextWrapping="Wrap"
-                               Text="选型与可用率在「信息设计」页调整，本页只读展示。规格来自「设备样本库」中的交换机样本；接入交换机按信息点计算，PoE 交换机按无线 AP 计算，电话点不占用交换机电口。" />
+                               Text="型号由「设备样本库」按可用端口自动组合（先保证台数最少）；可用率在「信息设计」页调整，本页只读展示。接入交换机按信息点计算，PoE 交换机按无线 AP 计算，电话点不占用交换机电口。" />
                 </StackPanel>
             </Border>
 
@@ -151,7 +151,7 @@
                         </StackPanel>
                     </Grid>
 
-                    <TextBlock Text="按建筑物分别计算" Style="{StaticResource SubSection}"
+                    <TextBlock Text="按建筑物汇总（计算单位：建筑物 + 楼层）" Style="{StaticResource SubSection}"
                                Margin="0,16,0,4" />
                     <!-- 两行分组表头：DataGrid 不支持合并表头，改用 Grid + ItemsControl；
                          表头与数据行放在同一个 ScrollViewer 内，横向滚动时保持对齐。 -->
@@ -283,9 +283,9 @@
                     </Border>
 
                     <TextBlock Style="{StaticResource MutedText}" Margin="0,10,0,0" TextWrapping="Wrap"
-                               Text="每栋建筑物先在楼内按「信息点（PoE 为无线 AP）÷（端口数 × 可用率）」向上取整，再把各楼台数相加；电话点不占用交换机电口。" />
+                               Text="每个「建筑物 + 楼层」作为独立计算单元：先按点数和可用率确定最少台数，再从样本库选出可用容量最贴近点数的型号组合；本表按建筑物汇总展示。电话点不占用交换机电口。" />
                     <TextBlock Style="{StaticResource MutedText}" Margin="0,6,0,0" TextWrapping="Wrap"
-                               Text="「剩余」= 计算结果 − 索引表中已建的同类交换机；按建筑物分行时，只扣除归属于该建筑物的已建设备。设备类型名称含 PoE 的算 PoE 交换机，其余名称含「交换机」的算接入交换机；负数表示人为增加的冗余台数。" />
+                               Text="「剩余」= 计算结果 − 索引表中已建的同类交换机；按建筑物汇总时，只扣除归属于该建筑物的已建设备。设备类型名称含 PoE 的算 PoE 交换机，其余名称含「交换机」的算接入交换机；负数表示人为增加的冗余台数。" />
                 </StackPanel>
             </Border>
         </Grid>

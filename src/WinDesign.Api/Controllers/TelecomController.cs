@@ -86,7 +86,7 @@ public sealed class TelecomController : ApiControllerBase
             ProjectId = projectId,
             PbsNodeId = request.PbsNodeId,
             Floor = request.Floor.Trim(),
-            Code = request.Code.Trim(),
+            Code = request.Code?.Trim() ?? string.Empty,
             Name = request.Name?.Trim() ?? string.Empty,
             DataPointCount = request.DataPointCount,
             PhonePointCount = request.PhonePointCount,
@@ -137,7 +137,7 @@ public sealed class TelecomController : ApiControllerBase
 
         room.PbsNodeId = request.PbsNodeId;
         room.Floor = request.Floor.Trim();
-        room.Code = request.Code.Trim();
+        room.Code = request.Code?.Trim() ?? string.Empty;
         room.Name = request.Name?.Trim() ?? string.Empty;
         room.DataPointCount = request.DataPointCount;
         room.PhonePointCount = request.PhonePointCount;
@@ -199,10 +199,10 @@ public sealed class TelecomController : ApiControllerBase
         TelecomRoomUpsertRequest request,
         CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Floor) ||
-            string.IsNullOrWhiteSpace(request.Code))
+        // 房间号允许为空（有些房间尚未编号）；楼层仍是必填。
+        if (string.IsNullOrWhiteSpace(request.Floor))
         {
-            return BadRequest(new ApiError("楼层和房间号不能为空"));
+            return BadRequest(new ApiError("楼层不能为空"));
         }
         if (request.DataPointCount < 0 || request.PhonePointCount < 0 || request.ApCount < 0)
         {

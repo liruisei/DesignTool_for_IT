@@ -112,6 +112,32 @@ public class TelecomTests : ApiTestBase
     }
 
     [Fact]
+    public async Task TelecomRoom_EmptyCode_IsAllowed()
+    {
+        var building = await CreateBuildingAsync();
+        await LoginAsync();
+
+        var response = await Client.PostAsJsonAsync(
+            $"/api/projects/{Workspace.Project.Id}/telecom-rooms", new
+            {
+                pbsNodeId = building.Id,
+                floor = "1F",
+                code = string.Empty,
+                name = string.Empty,
+                dataPointCount = 5,
+                phonePointCount = 0,
+                apCount = 0,
+                remark = (string?)null,
+                sortOrder = 0
+            });
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var created = await response.Content.ReadFromJsonAsync<TelecomRoomDto>();
+        Assert.Equal(string.Empty, created!.Code);
+
+        await Client.DeleteAsync($"/api/telecom-rooms/{created.Id}");
+    }
+
+    [Fact]
     public async Task SwitchModels_SeededForDesignAndAdminCanCrud()
     {
         await LoginAsync();
